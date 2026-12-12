@@ -57,7 +57,7 @@ export function AppShell({
             onClick={() => onSetDrawerOpen(!drawerOpen)}
           >
             <span className="mono-num" style={{ color: 'var(--accent-compute)' }}>
-              {currentInstrument.code} / 08
+              {currentInstrument.code === '00' ? '00 暖身' : `${currentInstrument.code} / 08`}
             </span>
             <span className="instrument-picker-title">{currentInstrument.shortTitle}</span>
             <ChevronDown size={15} />
@@ -102,9 +102,9 @@ export function AppShell({
               }}
             >
               <div>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>8 台推論效能物理儀器</div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>推論效能物理儀器目錄</div>
                 <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                  Phase 1 標竿先驗（01–02 上線可操作，03–08 預留規格）
+                  Phase 1.5（00 暖身＋01–02 支援新手導覽 ⇄ 自由實驗，03–08 Phase 2 預留）
                 </div>
               </div>
               <button

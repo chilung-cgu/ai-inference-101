@@ -1,4 +1,5 @@
 export type InstrumentId =
+  | 'basics-warmup'
   | 'prefill-decode'
   | 'roofline'
   | 'kv-cache-vram'
@@ -38,6 +39,31 @@ export interface InstrumentSpec {
 }
 
 export const INSTRUMENTS: readonly InstrumentSpec[] = [
+  {
+    id: 'basics-warmup',
+    order: 0,
+    code: '00',
+    title: '零基礎 3 分鐘熱身：LLM 推論地基',
+    shortTitle: '0 基礎熱身',
+    stageTag: '0 基礎熱身',
+    status: 'ready',
+    oneLineIntition:
+      '先看懂「文字切 Token → 權重放進 VRAM → 算力工廠等貨車」三個積木，後面所有曲線就會瞬間有畫面。',
+    analogy:
+      '做一道現煮料理前，先把食材大小（Token）、冰箱空間（VRAM）與廚師跟補貨推車（算力與頻寬）對齊，看儀表板才不會霧煞煞。',
+    keyTakeaways: [
+      'LLM 是接龍機：每算出 1 個 Token，都要把這個字接回輸入再算下一個。',
+      '模型權重與對話記憶都要住進 GPU 的 VRAM，量化可以把數字壓小避免 OOM。',
+      '單筆吐字只算 1 個 Token 卻要搬整包權重，才會讓超級算力工廠都在等貨車。',
+    ],
+    microExperiments: [],
+    interviewQa: {
+      question: '為什麼同樣一張 GPU，跑大語言模型時常常不是算力不夠，而是卡在記憶體？',
+      answerSteps: [
+        '因為生成階段（Decode）每一步只產出 1 個 Token，卻必須把幾十億個權重從 VRAM 重新讀取一次，資料搬運時間遠大於實際算術運算時間。',
+      ],
+    },
+  },
   {
     id: 'prefill-decode',
     order: 1,

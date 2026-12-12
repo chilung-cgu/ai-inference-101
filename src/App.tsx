@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { getInstrumentSpec, type InstrumentId } from './data/curriculum';
 import { formatInstrumentHash, readInstrumentFromHash } from './lib/urlHash';
 import { AppShell, type ThemeMode } from './components/layout/AppShell';
+import { BasicsWarmupInstrument } from './components/instruments/BasicsWarmupInstrument';
 import { PrefillDecodeInstrument } from './components/instruments/PrefillDecodeInstrument';
 import { RooflineInstrument } from './components/instruments/RooflineInstrument';
 import { Phase2Preview } from './components/panels/Phase2Preview';
 
 const THEME_STORAGE_KEY = 'ai_inf_101_theme_v1';
 const PROGRESS_STORAGE_KEY = 'ai_inf_101_progress_v1';
+const GUIDED_DONE_STORAGE_KEY = 'ai_inf_101_guided_done_v1';
 const TOTAL_PHASE1_CHALLENGES = 4;
 
 function loadTheme(): ThemeMode {
@@ -19,9 +21,9 @@ function loadTheme(): ThemeMode {
   }
 }
 
-function loadCompleted(): Record<string, boolean> {
+function loadRecord(key: string): Record<string, boolean> {
   try {
-    const raw = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return {};
     return JSON.parse(raw) as Record<string, boolean>;
   } catch {
@@ -30,12 +32,24 @@ function loadCompleted(): Record<string, boolean> {
 }
 
 export function App() {
-  const [instrumentId, setInstrumentId] = useState<InstrumentId>(() =>
-    readInstrumentFromHash(typeof window !== 'undefined' ? window.location.hash : ''),
+  const [guidedDone, setGuidedDone] = useState<Record<string, boolean>>(() =>
+    loadRecord(GUIDED_DONE_STORAGE_KEY),
   );
+  const [instrumentId, setInstrumentId] = useState<InstrumentId>(() => {
+    const initialGuided = loadRecord(GUIDED_DONE_STORAGE_KEY);
+    const defaultEntry: InstrumentId = initialGuided['basics-warmup']
+      ? 'prefill-decode'
+      : 'basics-warmup';
+    return readInstrumentFromHash(
+      typeof window !== 'undefined' ? window.location.hash : '',
+      defaultEntry,
+    );
+  });
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [completedIds, setCompletedIds] = useState<Record<string, boolean>>(loadCompleted);
+  const [completedIds, setCompletedIds] = useState<Record<string, boolean>>(() =>
+    loadRecord(PROGRESS_STORAGE_KEY),
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -55,8 +69,16 @@ export function App() {
   }, [completedIds]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(GUIDED_DONE_STORAGE_KEY, JSON.stringify(guidedDone));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [guidedDone]);
+
+  useEffect(() => {
     const onHashChange = () => {
-      setInstrumentId(readInstrumentFromHash(window.location.hash));
+      setInstrumentId((prev) => readInstrumentFromHash(window.location.hash, prev));
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -77,6 +99,13 @@ export function App() {
     });
   }, []);
 
+  const handleCompleteGuided = useCallback((id: InstrumentId) => {
+    setGuidedDone((prev) => {
+      if (prev[id]) return prev;
+      return { ...prev, [id]: true };
+    });
+  }, []);
+
   const currentInstrument = getInstrumentSpec(instrumentId);
   const completedCount = Object.values(completedIds).filter(Boolean).length;
 
@@ -91,10 +120,20 @@ export function App() {
       onSetDrawerOpen={setDrawerOpen}
       onSelectInstrument={handleSelectInstrument}
     >
+      {currentInstrument.id === 'basics-warmup' && (
+        <BasicsWarmupInstrument
+          onFinishToPrefill={() => {
+            handleCompleteGuided('basics-warmup');
+            handleSelectInstrument('prefill-decode');
+          }}
+        />
+      )}
       {currentInstrument.id === 'prefill-decode' && (
         <PrefillDecodeInstrument
           instrument={currentInstrument}
           completedIds={completedIds}
+          guidedCompleted={Boolean(guidedDone['prefill-decode'])}
+          onCompleteGuided={() => handleCompleteGuided('prefill-decode')}
           onMarkCompleted={handleMarkCompleted}
         />
       )}
@@ -102,6 +141,8 @@ export function App() {
         <RooflineInstrument
           instrument={currentInstrument}
           completedIds={completedIds}
+          guidedCompleted={Boolean(guidedDone['roofline'])}
+          onCompleteGuided={() => handleCompleteGuided('roofline')}
           onMarkCompleted={handleMarkCompleted}
         />
       )}

@@ -14,9 +14,12 @@ import {
   simulatePrefillDecode,
   type PrefillDecodeCalibrationInput,
 } from '../../physics/prefillDecode';
+import { GlossaryTerm } from '../controls/GlossaryTerm';
 import { LabSlider } from '../controls/LabSlider';
+import { ModeSwitchBar, type InstrumentMode } from '../controls/ModeSwitchBar';
 import { SegmentedControl } from '../controls/SegmentedControl';
 import { GuidedReadingPane } from '../panels/GuidedReadingPane';
+import { GuidedStoryCard } from '../panels/GuidedStoryCard';
 
 const CAL_STORAGE_KEY = 'ai_inf_101_pd_cal_v1';
 
@@ -66,14 +69,23 @@ function formatMs(ms: number): string {
 interface PrefillDecodeInstrumentProps {
   instrument: InstrumentSpec;
   completedIds: Record<string, boolean>;
+  guidedCompleted: boolean;
+  onCompleteGuided: () => void;
   onMarkCompleted: (experimentId: string) => void;
 }
 
 export function PrefillDecodeInstrument({
   instrument,
   completedIds,
+  guidedCompleted,
+  onCompleteGuided,
   onMarkCompleted,
 }: PrefillDecodeInstrumentProps) {
+  const [mode, setMode] = useState<InstrumentMode>(() => (guidedCompleted ? 'sandbox' : 'guided'));
+  const [guidedStep, setGuidedStep] = useState<number>(0);
+  const [hasInspectedDecode, setHasInspectedDecode] = useState<boolean>(false);
+  const [hasChangedStep4Tuning, setHasChangedStep4Tuning] = useState<boolean>(false);
+
   const [gpuId, setGpuId] = useState<GpuId>('l4');
   const [modelId, setModelId] = useState<ModelId>('llama3-8b');
   const [precisionId, setPrecisionId] = useState<PrecisionId>('bf16');
@@ -136,7 +148,6 @@ export function PrefillDecodeInstrument({
 
       setPulsePhase((prev) => (prev + dtSec * 1.4) % 1);
       if (isPlaying) {
-        // Complete full visual playback in ~3.6 seconds regardless of real ms scale so slow runs stay crisp
         setPlayProgress((prev) => {
           const next = prev + dtSec / 3.6;
           return next >= 1 ? 0 : next;
@@ -189,15 +200,216 @@ export function PrefillDecodeInstrument({
     tpotMs: cal.tpotMs,
     outputTokens: cal.outputTokens,
   };
-  const calDiff = cal.enabled ? comparePrefillDecodeCalibration(sim, calInput) : null;
+  const calDiff = cal.enabled && mode === 'sandbox' ? comparePrefillDecodeCalibration(sim, calInput) : null;
 
   const vramPct = Math.min(100, (sim.totalVramGiB / sim.usableVramGiB) * 100);
   const weightsShareVramPct =
     sim.totalVramGiB > 0 ? (sim.weightsGiB / sim.usableVramGiB) * 100 : 0;
 
+  const showAllFourKpis = mode === 'sandbox' || guidedStep >= 3;
+
+  const jumpPlayheadToPhase = (target: 'prefill' | 'decode') => {
+    setIsPlaying(false);
+    if (sim.totalLatencyMs <= 0) return;
+    if (target === 'prefill') {
+      const midPrefillMs = queueWaitMs + sim.prefillMs * 0.5;
+      setPlayProgress(Math.min(0.95, Math.max(0.01, midPrefillMs / sim.totalLatencyMs)));
+    } else {
+      const midDecodeMs = sim.ttftMs + Math.max(0, sim.totalLatencyMs - sim.ttftMs) * 0.55;
+      setPlayProgress(Math.min(0.98, Math.max(0.05, midDecodeMs / sim.totalLatencyMs)));
+      setHasInspectedDecode(true);
+    }
+  };
+
+  const renderGuidedCard = () => {
+    if (guidedStep === 0) {
+      return (
+        <GuidedStoryCard
+          stepIndex={0}
+          totalSteps={4}
+          stepTitle="兩階段拆解：Prefill（讀題）vs Decode（吐字）"
+          narrative={
+            <>
+              送出請求後 GPU 會先經過 <strong>Prefill</strong>（吃算力、算出第 1 顆字並決定{' '}
+              <GlossaryTerm id="ttft">TTFT</GlossaryTerm>），接著進入 <strong>Decode</strong>（每吐 1 顆字都要重搬一次{' '}
+              <GlossaryTerm id="weights">權重</GlossaryTerm>，決定 <GlossaryTerm id="tpot">TPOT</GlossaryTerm>）。
+            </>
+          }
+          actionPrompt="點下面兩個「定格」按鈕，比較 Prefill 與 Decode 時右邊 Tensor Core 瓷磚的亮燈差異。"
+          actionDone={hasInspectedDecode}
+          liveFeedback="看清楚對比了嗎？Prefill 16 塊算力瓷磚幾乎全亮；一進 Decode 只剩 1 塊微亮，只因為貨車頻寬 100% 在搬權重！"
+          stepControl={
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => jumpPlayheadToPhase('prefill')}
+              >
+                定格看 Prefill（讀題瞬間）
+              </button>
+              <button
+                type="button"
+                className="btn-primary-soft"
+                onClick={() => jumpPlayheadToPhase('decode')}
+              >
+                定格看 Decode（吐字瞬間）
+              </button>
+            </div>
+          }
+          onSelectStep={setGuidedStep}
+          onPrev={() => setGuidedStep(0)}
+          onNext={() => {
+            setIsPlaying(true);
+            setGuidedStep(1);
+          }}
+        />
+      );
+    }
+
+    if (guidedStep === 1) {
+      return (
+        <GuidedStoryCard
+          stepIndex={1}
+          totalSteps={4}
+          stepTitle="長 Prompt 拖慢首字，但不拖慢吐字"
+          narrative={
+            <>
+              當你貼入整份文件或長對話時，GPU 在 Prefill 階段要一口氣消化所有 Token，甚至有平方級計算；但進入 Decode 逐字輸出時，只會略微增加讀取{' '}
+              <GlossaryTerm id="kv-cache">KV Cache</GlossaryTerm> 的負擔。
+            </>
+          }
+          actionPrompt="把 Prompt 長度拉到 4,096 tokens 以上，觀察上面 TTFT 與 TPOT 的變化幅度。"
+          actionDone={promptTokens >= 4096}
+          liveFeedback="藍色 Prefill 條與 TTFT 暴增了數倍，但每個字的 TPOT 幾乎維持在十幾毫秒——兩者瓶頸完全不同！"
+          stepControl={
+            <LabSlider
+              id="pd-guided-prompt"
+              label="Prompt 長度 (P)"
+              value={promptTokens}
+              min={64}
+              max={8192}
+              scale="log2"
+              unit="tokens"
+              onChange={setPromptTokens}
+            />
+          }
+          onSelectStep={setGuidedStep}
+          onPrev={() => setGuidedStep(0)}
+          onNext={() => setGuidedStep(2)}
+        />
+      );
+    }
+
+    if (guidedStep === 2) {
+      return (
+        <GuidedStoryCard
+          stepIndex={2}
+          totalSteps={4}
+          stepTitle="用量化直接壓低頻寬搬運牆"
+          narrative={
+            <>
+              既然 Decode 卡在「每吐 1 字都要搬一次整包權重」，如果我們用{' '}
+              <GlossaryTerm id="quantization">量化</GlossaryTerm>（例如 FP8 或 INT4）把權重體積縮小 2～4 倍，貨車每趟要搬的貨物就會瞬間變少！
+            </>
+          }
+          actionPrompt="在下方將模型精度從 BF16 切換到 FP8 或 INT4 AWQ。"
+          actionDone={precisionId === 'fp8' || precisionId === 'int4'}
+          liveFeedback="TPOT 立刻大幅縮短、左側 HBM 水位也同步下降——這就是單卡用 24 GB GPU 跑順 8B 模型的標準起手式。"
+          stepControl={
+            <SegmentedControl
+              label="模型精度 / 量化"
+              value={precisionId}
+              options={PRECISION_PRESETS.map((p) => ({
+                value: p.id,
+                label: p.shortLabel,
+                title: p.note,
+              }))}
+              onChange={setPrecisionId}
+            />
+          }
+          onSelectStep={setGuidedStep}
+          onPrev={() => setGuidedStep(1)}
+          onNext={() => setGuidedStep(3)}
+        />
+      );
+    }
+
+    return (
+      <GuidedStoryCard
+        stepIndex={3}
+        totalSteps={4}
+        stepTitle="真實世界為何比理論慢？排隊與固定開銷"
+        narrative={
+          <>
+            理論物理公式只算了純硬體時間；在真實服務上，請求可能先在佇列排隊（灰條），而且每吐一個字都要付一次 CUDA Kernel 啟動與 Python 排程開銷。
+          </>
+        }
+        actionPrompt="試著拉高「排隊等待」，或把「單步排程開銷」降到 0 ms 對比純硬體下限。"
+        actionDone={hasChangedStep4Tuning}
+        liveFeedback="你已經看穿所有 TTFT / TPOT 延遲的拆解來源了！按下方即可進入完整自由實驗台。"
+        stepControl={
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <LabSlider
+              id="pd-guided-queue"
+              label="排隊等待 (Queue Wait)"
+              value={queueWaitMs}
+              min={0}
+              max={400}
+              step={5}
+              unit="ms"
+              onChange={(val) => {
+                setQueueWaitMs(val);
+                setHasChangedStep4Tuning(true);
+              }}
+            />
+            <LabSlider
+              id="pd-guided-overhead"
+              label="單步排程固定開銷"
+              value={overheadMsPerStep}
+              min={0}
+              max={5}
+              step={0.1}
+              formatValue={(v) => `${v.toFixed(1)} ms`}
+              onChange={(val) => {
+                setOverheadMsPerStep(val);
+                setHasChangedStep4Tuning(true);
+              }}
+            />
+          </div>
+        }
+        onSelectStep={setGuidedStep}
+        onPrev={() => setGuidedStep(2)}
+        onNext={() => {
+          onCompleteGuided();
+          setMode('sandbox');
+        }}
+        finalCtaLabel="解鎖完整自由實驗台"
+      />
+    );
+  };
+
   return (
     <>
       <section className="instrument-column">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <ModeSwitchBar
+            mode={mode}
+            onChange={setMode}
+            guidedStepLabel={`${guidedStep + 1}/4`}
+          />
+          <span className="mono-num" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+            {gpuSpec.shortName} × {modelSpec.shortName}
+          </span>
+        </div>
+
         <div className="mobile-sticky-stage">
           <div className="lab-mat">
             <div className="stage-header-row">
@@ -368,7 +580,6 @@ export function PrefillDecodeInstrument({
                 />
               </div>
 
-              {/* Manual timeline scrubber */}
               <input
                 type="range"
                 aria-label="拖曳檢視時間點"
@@ -379,11 +590,14 @@ export function PrefillDecodeInstrument({
                 value={Math.round(playProgress * 1000)}
                 onChange={(e) => {
                   setIsPlaying(false);
-                  setPlayProgress(Number(e.target.value) / 1000);
+                  const next = Number(e.target.value) / 1000;
+                  setPlayProgress(next);
+                  if (next * sim.totalLatencyMs >= sim.ttftMs) {
+                    setHasInspectedDecode(true);
+                  }
                 }}
               />
 
-              {/* Calibration track overlay when enabled */}
               {calDiff && (
                 <div
                   style={{
@@ -405,7 +619,6 @@ export function PrefillDecodeInstrument({
                 </div>
               )}
 
-              {/* Token Emission Tape */}
               <div className="token-tape" aria-label="串流 Token 吐字時間帶">
                 {Array.from({ length: visibleTokenLimit }).map((_, idx) => {
                   const tokenNumber = idx + 1;
@@ -435,8 +648,8 @@ export function PrefillDecodeInstrument({
               </div>
             )}
 
-            {/* 4-Tile KPI Strip */}
-            <div className="kpi-strip">
+            {/* Progressive KPI Strip: 2 core KPIs in Guided Steps 1–3, all 4 in Step 4 / Sandbox */}
+            <div className={`kpi-strip${showAllFourKpis ? '' : ' two-col'}`}>
               <div className="kpi-tile">
                 <span className="kpi-label">TTFT（首字延遲）</span>
                 <span className="kpi-value mono-num" style={{ color: 'var(--accent-compute)' }}>
@@ -453,179 +666,187 @@ export function PrefillDecodeInstrument({
                   {sim.tpotMs !== null ? `AI ${sim.decodeAI.toFixed(2)} FLOP/B` : '單 token 無間隔'}
                 </span>
               </div>
-              <div className="kpi-tile">
-                <span className="kpi-label">E2E 總延遲</span>
-                <span className="kpi-value mono-num">{formatMs(sim.totalLatencyMs)}</span>
-                <span className="kpi-sub mono-num">
-                  {outputTokens} tokens
-                </span>
-              </div>
-              <div className="kpi-tile">
-                <span className="kpi-label">Decode 生成速率</span>
-                <span className="kpi-value mono-num">
-                  {sim.decodeTokPerSec !== null ? `${sim.decodeTokPerSec.toFixed(1)} tok/s` : 'N/A'}
-                </span>
-                <span className="kpi-sub mono-num">
-                  E2E {sim.endToEndTokPerSec.toFixed(1)} tok/s
-                </span>
-              </div>
+              {showAllFourKpis && (
+                <>
+                  <div className="kpi-tile">
+                    <span className="kpi-label">E2E 總延遲</span>
+                    <span className="kpi-value mono-num">{formatMs(sim.totalLatencyMs)}</span>
+                    <span className="kpi-sub mono-num">{outputTokens} tokens</span>
+                  </div>
+                  <div className="kpi-tile">
+                    <span className="kpi-label">Decode 生成速率</span>
+                    <span className="kpi-value mono-num">
+                      {sim.decodeTokPerSec !== null ? `${sim.decodeTokPerSec.toFixed(1)} tok/s` : 'N/A'}
+                    </span>
+                    <span className="kpi-sub mono-num">
+                      E2E {sim.endToEndTokPerSec.toFixed(1)} tok/s
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Control Deck */}
-        <div className="control-deck" aria-label="推論參數控制面板">
-          <div className="preset-grid">
+        {/* Full Control Deck only shown in Sandbox Mode */}
+        {mode === 'sandbox' && (
+          <div className="control-deck" aria-label="推論參數控制面板">
+            <div className="preset-grid">
+              <SegmentedControl
+                label="GPU 硬體規格"
+                value={gpuId}
+                options={GPU_PRESETS.map((g) => ({ value: g.id, label: g.shortName, title: g.note }))}
+                onChange={setGpuId}
+              />
+              <SegmentedControl
+                label="模型精度 / 量化"
+                value={precisionId}
+                options={PRECISION_PRESETS.map((p) => ({
+                  value: p.id,
+                  label: p.shortLabel,
+                  title: p.note,
+                }))}
+                onChange={setPrecisionId}
+              />
+            </div>
+
             <SegmentedControl
-              label="GPU 硬體規格"
-              value={gpuId}
-              options={GPU_PRESETS.map((g) => ({ value: g.id, label: g.shortName, title: g.note }))}
-              onChange={setGpuId}
-            />
-            <SegmentedControl
-              label="模型精度 / 量化"
-              value={precisionId}
-              options={PRECISION_PRESETS.map((p) => ({
-                value: p.id,
-                label: p.shortLabel,
-                title: p.note,
+              label="模型規模與 GQA 結構"
+              value={modelId}
+              options={MODEL_PRESETS.map((m) => ({
+                value: m.id,
+                label: m.shortName,
+                title: m.note,
               }))}
-              onChange={setPrecisionId}
+              onChange={setModelId}
             />
-          </div>
 
-          <SegmentedControl
-            label="模型規模與 GQA 結構"
-            value={modelId}
-            options={MODEL_PRESETS.map((m) => ({
-              value: m.id,
-              label: m.shortName,
-              title: m.note,
-            }))}
-            onChange={setModelId}
-          />
-
-          <div className="slider-grid">
-            <LabSlider
-              id="pd-prompt-slider"
-              label="Prompt 長度 (P)"
-              value={promptTokens}
-              min={64}
-              max={8192}
-              scale="log2"
-              unit="tokens"
-              hint="觀察 Prefill 隨長度急劇拉長，但 TPOT 幾乎只隨總長度線性微增"
-              onChange={setPromptTokens}
-            />
-            <LabSlider
-              id="pd-output-slider"
-              label="輸出長度 (O)"
-              value={outputTokens}
-              min={1}
-              max={128}
-              step={1}
-              unit="tokens"
-              hint="設為 1 時驗證為什麼單 token 無法計算 TPOT"
-              onChange={setOutputTokens}
-            />
-            <LabSlider
-              id="pd-queue-slider"
-              label="排隊等待 (Queue Wait)"
-              value={queueWaitMs}
-              min={0}
-              max={400}
-              step={5}
-              unit="ms"
-              hint="高併發塞車時，等待時間會直接計入客戶端 TTFT"
-              onChange={setQueueWaitMs}
-            />
-            <LabSlider
-              id="pd-overhead-slider"
-              label="單步排程固定開銷"
-              value={overheadMsPerStep}
-              min={0}
-              max={5}
-              step={0.1}
-              formatValue={(v) => `${v.toFixed(1)} ms`}
-              hint="設 0 ms 看純硬體下限；設 0.8 ms 看真實 CUDA/Python 啟動損耗"
-              onChange={setOverheadMsPerStep}
-            />
+            <div className="slider-grid">
+              <LabSlider
+                id="pd-prompt-slider"
+                label="Prompt 長度 (P)"
+                value={promptTokens}
+                min={64}
+                max={8192}
+                scale="log2"
+                unit="tokens"
+                hint="觀察 Prefill 隨長度急劇拉長，但 TPOT 幾乎只隨總長度線性微增"
+                onChange={setPromptTokens}
+              />
+              <LabSlider
+                id="pd-output-slider"
+                label="輸出長度 (O)"
+                value={outputTokens}
+                min={1}
+                max={128}
+                step={1}
+                unit="tokens"
+                hint="設為 1 時驗證為什麼單 token 無法計算 TPOT"
+                onChange={setOutputTokens}
+              />
+              <LabSlider
+                id="pd-queue-slider"
+                label="排隊等待 (Queue Wait)"
+                value={queueWaitMs}
+                min={0}
+                max={400}
+                step={5}
+                unit="ms"
+                hint="高併發塞車時，等待時間會直接計入客戶端 TTFT"
+                onChange={setQueueWaitMs}
+              />
+              <LabSlider
+                id="pd-overhead-slider"
+                label="單步排程固定開銷"
+                value={overheadMsPerStep}
+                min={0}
+                max={5}
+                step={0.1}
+                formatValue={(v) => `${v.toFixed(1)} ms`}
+                hint="設 0 ms 看純硬體下限；設 0.8 ms 看真實 CUDA/Python 啟動損耗"
+                onChange={setOverheadMsPerStep}
+              />
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
-      <GuidedReadingPane
-        instrument={instrument}
-        completedExperimentIds={completedIds}
-        calibrationPanel={
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-            <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-              填入你在 Colab 或本機實測到的 TTFT 與 TPOT，立即比對與理論物理下限的差距。
-            </div>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn-primary-soft"
-                onClick={() => {
-                  setGpuId('t4');
-                  setModelId('smollm2-135m');
-                  setPrecisionId('int4');
-                  setPromptTokens(64);
-                  setOutputTokens(32);
-                  setQueueWaitMs(0);
-                  setOverheadMsPerStep(0);
-                  setCal({
-                    enabled: true,
-                    ttftMs: 6.96,
-                    tpotMs: 2.59,
-                    outputTokens: 32,
-                    label: 'Stage 5 T4 (SmolLM2-135M C=1)',
-                  });
-                }}
-              >
-                <Sparkles size={13} />
-                <span>載入 Stage 5 T4 實測</span>
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setCal((prev) => ({ ...prev, enabled: !prev.enabled }))}
-              >
-                {cal.enabled ? '隱藏疊圖' : '顯示疊圖'}
-              </button>
-            </div>
+      {mode === 'guided' ? (
+        renderGuidedCard()
+      ) : (
+        <GuidedReadingPane
+          instrument={instrument}
+          completedExperimentIds={completedIds}
+          calibrationPanel={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                填入你在 Colab 或本機實測到的 TTFT 與 TPOT，立即比對與理論物理下限的差距。
+              </div>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn-primary-soft"
+                  onClick={() => {
+                    setGpuId('t4');
+                    setModelId('smollm2-135m');
+                    setPrecisionId('int4');
+                    setPromptTokens(64);
+                    setOutputTokens(32);
+                    setQueueWaitMs(0);
+                    setOverheadMsPerStep(0);
+                    setCal({
+                      enabled: true,
+                      ttftMs: 6.96,
+                      tpotMs: 2.59,
+                      outputTokens: 32,
+                      label: 'Stage 5 T4 (SmolLM2-135M C=1)',
+                    });
+                  }}
+                >
+                  <Sparkles size={13} />
+                  <span>載入 Stage 5 T4 實測</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setCal((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                >
+                  {cal.enabled ? '隱藏疊圖' : '顯示疊圖'}
+                </button>
+              </div>
 
-            <div className="cal-grid">
-              <label className="cal-field">
-                <span>實測 TTFT (ms)</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  className="cal-input mono-num"
-                  value={cal.ttftMs}
-                  onChange={(e) =>
-                    setCal((prev) => ({ ...prev, enabled: true, ttftMs: Number(e.target.value) || 0 }))
-                  }
-                />
-              </label>
-              <label className="cal-field">
-                <span>實測 TPOT (ms/tok)</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  className="cal-input mono-num"
-                  value={cal.tpotMs}
-                  onChange={(e) =>
-                    setCal((prev) => ({ ...prev, enabled: true, tpotMs: Number(e.target.value) || 0 }))
-                  }
-                />
-              </label>
+              <div className="cal-grid">
+                <label className="cal-field">
+                  <span>實測 TTFT (ms)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="cal-input mono-num"
+                    value={cal.ttftMs}
+                    onChange={(e) =>
+                      setCal((prev) => ({ ...prev, enabled: true, ttftMs: Number(e.target.value) || 0 }))
+                    }
+                  />
+                </label>
+                <label className="cal-field">
+                  <span>實測 TPOT (ms/tok)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="cal-input mono-num"
+                    value={cal.tpotMs}
+                    onChange={(e) =>
+                      setCal((prev) => ({ ...prev, enabled: true, tpotMs: Number(e.target.value) || 0 }))
+                    }
+                  />
+                </label>
+              </div>
             </div>
-          </div>
-        }
-      />
+          }
+        />
+      )}
     </>
   );
 }

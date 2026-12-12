@@ -10,11 +10,65 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import type { InstrumentSpec } from '../../data/curriculum';
+import { GlossaryTerm } from '../controls/GlossaryTerm';
 
 interface GuidedReadingPaneProps {
   instrument: InstrumentSpec;
   completedExperimentIds: Record<string, boolean>;
   calibrationPanel?: ReactNode;
+}
+
+function renderTextWithGlossary(text: string): ReactNode {
+  const tokens: Array<{ match: string; id: Parameters<typeof GlossaryTerm>[0]['id'] }> = [
+    { match: 'KV Cache', id: 'kv-cache' },
+    { match: 'Tensor Core', id: 'tensor-core' },
+    { match: 'Arithmetic Intensity', id: 'ai' },
+    { match: '算術強度', id: 'ai' },
+    { match: 'Ridge Point', id: 'ridge' },
+    { match: 'HBM', id: 'vram' },
+    { match: 'VRAM', id: 'vram' },
+    { match: 'TTFT', id: 'ttft' },
+    { match: 'TPOT', id: 'tpot' },
+    { match: '量化', id: 'quantization' },
+    { match: 'token', id: 'token' },
+  ];
+
+  // Link the first occurrence of up to 3 glossary terms per paragraph to keep prose clean
+  let parts: Array<string | ReactNode> = [text];
+  let linkedCount = 0;
+
+  for (const item of tokens) {
+    if (linkedCount >= 3) break;
+    const nextParts: Array<string | ReactNode> = [];
+    let replacedThisTerm = false;
+
+    for (const part of parts) {
+      if (typeof part !== 'string' || replacedThisTerm) {
+        nextParts.push(part);
+        continue;
+      }
+      const idx = part.indexOf(item.match);
+      if (idx === -1) {
+        nextParts.push(part);
+        continue;
+      }
+      const before = part.slice(0, idx);
+      const hit = part.slice(idx, idx + item.match.length);
+      const after = part.slice(idx + item.match.length);
+      if (before) nextParts.push(before);
+      nextParts.push(
+        <GlossaryTerm key={`${item.id}-${idx}`} id={item.id}>
+          {hit}
+        </GlossaryTerm>,
+      );
+      if (after) nextParts.push(after);
+      replacedThisTerm = true;
+      linkedCount += 1;
+    }
+    parts = nextParts;
+  }
+
+  return <>{parts}</>;
 }
 
 export function GuidedReadingPane({
@@ -30,12 +84,14 @@ export function GuidedReadingPane({
       <section className="reading-card">
         <h2 className="section-heading">
           <BookOpen size={16} color="var(--accent-compute)" />
-          <span>{instrument.code} · {instrument.title}</span>
+          <span>
+            {instrument.code} · {instrument.title}
+          </span>
         </h2>
-        <p className="intuition-quote">{instrument.oneLineIntition}</p>
+        <p className="intuition-quote">{renderTextWithGlossary(instrument.oneLineIntition)}</p>
         <p className="analogy-box">
           <strong>生活畫面：</strong>
-          {instrument.analogy}
+          {renderTextWithGlossary(instrument.analogy)}
         </p>
       </section>
 
@@ -78,10 +134,10 @@ export function GuidedReadingPane({
       )}
 
       <section className="reading-card">
-        <h3 className="section-heading">核心物理結論</h3>
+        <h3 className="section-heading">核心物理結論（點擊虛線名詞看白話）</h3>
         <ul className="takeaway-list">
           {instrument.keyTakeaways.map((point) => (
-            <li key={point}>{point}</li>
+            <li key={point}>{renderTextWithGlossary(point)}</li>
           ))}
         </ul>
         {instrument.deepMathNote && (

@@ -21,10 +21,14 @@ import {
   resolveLabelPositions,
   tflopsToY,
   xToAi,
+  type LabelBoxInput,
 } from '../../physics/rooflineGeometry';
+import { GlossaryTerm } from '../controls/GlossaryTerm';
 import { LabSlider } from '../controls/LabSlider';
+import { ModeSwitchBar, type InstrumentMode } from '../controls/ModeSwitchBar';
 import { SegmentedControl } from '../controls/SegmentedControl';
 import { GuidedReadingPane } from '../panels/GuidedReadingPane';
+import { GuidedStoryCard } from '../panels/GuidedStoryCard';
 
 const RF_CAL_STORAGE_KEY = 'ai_inf_101_rf_cal_v1';
 
@@ -64,11 +68,7 @@ const TFLOPS_TICKS = [0.1, 1, 10, 100, 1000];
 function buildCurvePolyline(peakTflops: number, memBandwidthGBs: number): string {
   const b = ROOFLINE_BOUNDS;
   const ridge = (peakTflops * 1000) / memBandwidthGBs;
-  const samples = [
-    b.minAi,
-    Math.min(b.maxAi, Math.max(b.minAi, ridge)),
-    b.maxAi,
-  ];
+  const samples = [b.minAi, Math.min(b.maxAi, Math.max(b.minAi, ridge)), b.maxAi];
   return samples
     .map((ai) => {
       const x = aiToX(ai);
@@ -78,17 +78,41 @@ function buildCurvePolyline(peakTflops: number, memBandwidthGBs: number): string
     .join(' ');
 }
 
+/**
+ * Memory-slope-only polyline for Guided Step 0 before Compute Roof is revealed.
+ */
+function buildMemorySlopePolyline(memBandwidthGBs: number): string {
+  const b = ROOFLINE_BOUNDS;
+  const maxAiBeforeTop = Math.min(b.maxAi, (b.maxTflops * 1000) / memBandwidthGBs);
+  const samples = [b.minAi, maxAiBeforeTop];
+  return samples
+    .map((ai) => {
+      const x = aiToX(ai);
+      const y = tflopsToY((ai * memBandwidthGBs) / 1000);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
 interface RooflineInstrumentProps {
   instrument: InstrumentSpec;
   completedIds: Record<string, boolean>;
+  guidedCompleted: boolean;
+  onCompleteGuided: () => void;
   onMarkCompleted: (experimentId: string) => void;
 }
 
 export function RooflineInstrument({
   instrument,
   completedIds,
+  guidedCompleted,
+  onCompleteGuided,
   onMarkCompleted,
 }: RooflineInstrumentProps) {
+  const [mode, setMode] = useState<InstrumentMode>(() => (guidedCompleted ? 'sandbox' : 'guided'));
+  const [guidedStep, setGuidedStep] = useState<number>(0);
+  const [hasSwitchedGpuStep0, setHasSwitchedGpuStep0] = useState<boolean>(false);
+
   const [gpuId, setGpuId] = useState<GpuId>('l4');
   const [compareGpuId, setCompareGpuId] = useState<GpuId | 'none'>('none');
   const [modelId, setModelId] = useState<ModelId>('llama3-8b');
@@ -133,7 +157,7 @@ export function RooflineInstrument({
   }, [gpuId, batchSize, contextLen, onMarkCompleted]);
 
   const calEval = useMemo(() => {
-    if (!cal.enabled) return null;
+    if (!cal.enabled || mode !== 'sandbox') return null;
     return evaluateRooflineCalibration(
       {
         gpuId,
@@ -146,9 +170,25 @@ export function RooflineInstrument({
       cal.tokPerSec,
       cal.batchSize,
     );
-  }, [cal, gpuId, compareGpuId, modelId, precisionId, contextLen, promptLen]);
+  }, [cal, mode, gpuId, compareGpuId, modelId, precisionId, contextLen, promptLen]);
+
+  // Progressive SVG Layer Flags
+  const showComputeRoof = mode === 'sandbox' || guidedStep >= 1;
+  const showRidgeAndPrefill = mode === 'sandbox' || guidedStep >= 1;
+  const allowDragDecode = mode === 'sandbox' || guidedStep >= 2;
+  const showUtilMeters = mode === 'sandbox' || guidedStep >= 2;
+  const showTrafficSplit = mode === 'sandbox' || guidedStep >= 3;
+
+  const goToStep = (nextIdx: number) => {
+    // Entering Step 3 (Context Length pullback) at B=1 hides the effect; auto-bump to 256 if < 128.
+    if (nextIdx === 3 && batchSize < 128) {
+      setBatchSize(256);
+    }
+    setGuidedStep(nextIdx);
+  };
 
   const updateBatchFromPointer = (clientX: number) => {
+    if (!allowDragDecode) return;
     const svg = svgRef.current;
     if (!svg) return;
     const rect = svg.getBoundingClientRect();
@@ -172,15 +212,7 @@ export function RooflineInstrument({
   const calCeilY = calEval ? tflopsToY(calEval.ceilingTflops) : 0;
 
   const resolvedLabels = useMemo(() => {
-    const boxes = [
-      {
-        id: 'ridge',
-        anchorX: ridgeX,
-        anchorY: ridgeY,
-        width: 118,
-        height: 22,
-        preferBelow: false,
-      },
+    const boxes: LabelBoxInput[] = [
       {
         id: 'decode',
         anchorX: decodeX,
@@ -189,15 +221,25 @@ export function RooflineInstrument({
         height: 22,
         preferBelow: true,
       },
-      {
+    ];
+    if (showRidgeAndPrefill) {
+      boxes.unshift({
+        id: 'ridge',
+        anchorX: ridgeX,
+        anchorY: ridgeY,
+        width: 118,
+        height: 22,
+        preferBelow: false,
+      });
+      boxes.push({
         id: 'prefill',
         anchorX: prefillX,
         anchorY: prefillY,
         width: 112,
         height: 22,
         preferBelow: true,
-      },
-    ];
+      });
+    }
     if (calEval) {
       boxes.push({
         id: 'cal',
@@ -209,7 +251,7 @@ export function RooflineInstrument({
       });
     }
     return resolveLabelPositions(boxes, b);
-  }, [ridgeX, ridgeY, decodeX, decodeY, prefillX, prefillY, calEval, calX, calY, b]);
+  }, [showRidgeAndPrefill, ridgeX, ridgeY, decodeX, decodeY, prefillX, prefillY, calEval, calX, calY, b]);
 
   const labelMap = Object.fromEntries(resolvedLabels.map((item) => [item.id, item]));
   const gpuSpec = getGpuSpec(gpuId);
@@ -228,9 +270,182 @@ export function RooflineInstrument({
         ? 'balanced'
         : 'compute';
 
+  const renderGuidedCard = () => {
+    if (guidedStep === 0) {
+      return (
+        <GuidedStoryCard
+          stepIndex={0}
+          totalSteps={4}
+          stepTitle="先看斜坡：記憶體頻寬的物理天花板"
+          narrative={
+            <>
+              這張是 <GlossaryTerm id="log-log">雙對數座標</GlossaryTerm> 圖：橘色斜坡代表 GPU 的「記憶體頻寬上限」。單筆 Decode（橘點）的{' '}
+              <GlossaryTerm id="ai">算術強度</GlossaryTerm> 只有約 1，所以它被壓在左下角斜坡上。
+            </>
+          }
+          actionPrompt="試著把主戰 GPU 從 L4 (300 GB/s) 切換到 H100 (3,350 GB/s)，看整條頻寬斜坡怎麼移動。"
+          actionDone={hasSwitchedGpuStep0 || gpuId !== 'l4'}
+          liveFeedback="H100 換上 3,350 GB/s 的 HBM3 後，整條頻寬斜坡往上跳了 11 倍——這就是為什麼高頻寬 HBM 是 AI 推論卡這麼貴的核心原因！"
+          stepControl={
+            <SegmentedControl
+              label="主戰 GPU 規格（比較頻寬斜坡）"
+              value={gpuId}
+              options={[
+                { value: 'l4', label: 'L4 (300 GB/s)' },
+                { value: 'h100', label: 'H100 (3,350 GB/s)' },
+              ]}
+              onChange={(next) => {
+                setGpuId(next);
+                setHasSwitchedGpuStep0(true);
+              }}
+            />
+          }
+          onSelectStep={goToStep}
+          onPrev={() => goToStep(0)}
+          onNext={() => goToStep(1)}
+        />
+      );
+    }
+
+    if (guidedStep === 1) {
+      return (
+        <GuidedStoryCard
+          stepIndex={1}
+          totalSteps={4}
+          stepTitle="加上平頂屋頂：Ridge Point 與 Prefill 的位置"
+          narrative={
+            <>
+              斜坡往上爬到某個高度，就會撞到這張卡的「算力平頂（Tensor Core 峰值）」，交會的轉折點就是{' '}
+              <GlossaryTerm id="ridge">Ridge Point</GlossaryTerm>。注意右邊藍色 <strong>Prefill 點</strong>天生就在算力平頂上！
+            </>
+          }
+          actionPrompt="在下方打開一張「虛線對照卡」（例如對照 H100 或 L4），比較兩張卡的 Ridge Point 位置。"
+          actionDone={compareGpuId !== 'none'}
+          liveFeedback="看到了嗎？H100 不只平頂更高，因為它的頻寬也放大了 11 倍，它的轉折點（295）反而比 L4（403）更容易達到算力滿載！"
+          stepControl={
+            <SegmentedControl
+              label="虛線對照卡"
+              value={compareGpuId}
+              options={[
+                { value: 'none', label: '無對照' },
+                ...GPU_PRESETS.filter((g) => g.id !== gpuId).map((g) => ({
+                  value: g.id,
+                  label: g.shortName.replace(' ★', ''),
+                })),
+              ]}
+              onChange={setCompareGpuId}
+            />
+          }
+          onSelectStep={goToStep}
+          onPrev={() => goToStep(0)}
+          onNext={() => goToStep(2)}
+        />
+      );
+    }
+
+    if (guidedStep === 2) {
+      return (
+        <GuidedStoryCard
+          stepIndex={2}
+          totalSteps={4}
+          stepTitle="把橘色 Decode 點往右拉：Batch Size 的魔力"
+          narrative={
+            <>
+              如果同時讓 64 或 256 位使用者一起 Decode，GPU 只要從記憶體搬一次權重就能算出所有人的下一個字——算術強度立刻隨 Batch 倍增，算力不再空轉！
+            </>
+          }
+          actionPrompt="直接抓圖上的橘色 Decode 圓點往右拖，或用下方滑桿把 Batch Size 拉到 64 以上。"
+          actionDone={batchSize >= 64}
+          liveFeedback="橘點沿著頻寬斜坡一路往上爬，整批總吞吐（tok/s）也跟著倍增；這就是 vLLM 用 Continuous Batching 拼命塞滿批次的原因。"
+          stepControl={
+            <LabSlider
+              id="rf-guided-batch"
+              label="併發 Batch Size (B)"
+              value={batchSize}
+              min={1}
+              max={1024}
+              scale="log2"
+              unit="reqs"
+              onChange={setBatchSize}
+            />
+          }
+          onSelectStep={goToStep}
+          onPrev={() => goToStep(1)}
+          onNext={() => goToStep(3)}
+        />
+      );
+    }
+
+    return (
+      <GuidedStoryCard
+        stepIndex={3}
+        totalSteps={4}
+        stepTitle="高階陷阱：長 Context 如何把大 Batch 拉回頻寬牆"
+        narrative={
+          <>
+            即使把 Batch 拉到 256，只要對話越來越長，每筆請求還是得把自己的全部{' '}
+            <GlossaryTerm id="kv-cache">KV Cache</GlossaryTerm> 搬出來算一遍——這塊資料量會把高 Batch 再度拉回左側頻寬區！
+          </>
+        }
+        actionPrompt="把 Context 長度拉到 8,192 tokens 以上，觀察下方的「KV Read 搬運佔比條」與橘點動向。"
+        actionDone={contextLen >= 8192 && batchSize >= 128}
+        liveFeedback="KV Cache 搬運佔比暴漲、算術強度不升反降！這就是長文本推論最容易被忽略的效能天花板。"
+        stepControl={
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <LabSlider
+              id="rf-guided-context"
+              label="Context 長度 (S)"
+              value={contextLen}
+              min={128}
+              max={16384}
+              scale="log2"
+              unit="tokens"
+              onChange={setContextLen}
+            />
+            {batchSize < 128 && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setBatchSize(256)}
+              >
+                一鍵設為 Batch = 256 方便觀察
+              </button>
+            )}
+          </div>
+        }
+        onSelectStep={goToStep}
+        onPrev={() => goToStep(2)}
+        onNext={() => {
+          onCompleteGuided();
+          setMode('sandbox');
+        }}
+        finalCtaLabel="解鎖完整自由實驗台"
+      />
+    );
+  };
+
   return (
     <>
       <section className="instrument-column">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <ModeSwitchBar
+            mode={mode}
+            onChange={setMode}
+            guidedStepLabel={`${guidedStep + 1}/4`}
+          />
+          <span className="mono-num" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+            {gpuSpec.shortName} × {modelSpec.shortName}
+          </span>
+        </div>
+
         <div className="mobile-sticky-stage">
           <div className="lab-mat">
             <div className="stage-header-row">
@@ -281,19 +496,24 @@ export function RooflineInstrument({
                 <rect
                   x={b.padLeft}
                   y={b.padTop}
-                  width={Math.max(0, ridgeX - b.padLeft)}
+                  width={Math.max(
+                    0,
+                    (showComputeRoof ? ridgeX : b.width - b.padRight) - b.padLeft,
+                  )}
                   height={b.height - b.padTop - b.padBottom}
                   fill="var(--accent-memory)"
                   fillOpacity="0.06"
                 />
-                <rect
-                  x={ridgeX}
-                  y={b.padTop}
-                  width={Math.max(0, b.width - b.padRight - ridgeX)}
-                  height={b.height - b.padTop - b.padBottom}
-                  fill="var(--accent-compute)"
-                  fillOpacity="0.055"
-                />
+                {showComputeRoof && (
+                  <rect
+                    x={ridgeX}
+                    y={b.padTop}
+                    width={Math.max(0, b.width - b.padRight - ridgeX)}
+                    height={b.height - b.padTop - b.padBottom}
+                    fill="var(--accent-compute)"
+                    fillOpacity="0.055"
+                  />
+                )}
 
                 {/* Grid lines */}
                 {AI_TICKS.map((tick) => {
@@ -347,7 +567,6 @@ export function RooflineInstrument({
                   );
                 })}
 
-                {/* Axis labels */}
                 <text
                   x={(b.padLeft + b.width - b.padRight) / 2}
                   y={b.height - 8}
@@ -371,7 +590,7 @@ export function RooflineInstrument({
                 </text>
 
                 {/* Comparison GPU dashed curve */}
-                {sim.compareCurve && (
+                {showComputeRoof && sim.compareCurve && (
                   <polyline
                     fill="none"
                     stroke="var(--ink-muted)"
@@ -385,42 +604,54 @@ export function RooflineInstrument({
                 )}
 
                 {/* Ridge vertical dashed guide */}
-                <line
-                  x1={ridgeX}
-                  y1={ridgeY}
-                  x2={ridgeX}
-                  y2={b.height - b.padBottom}
-                  stroke="var(--ink-secondary)"
-                  strokeWidth="1.5"
-                  strokeDasharray="4 4"
-                />
+                {showRidgeAndPrefill && (
+                  <line
+                    x1={ridgeX}
+                    y1={ridgeY}
+                    x2={ridgeX}
+                    y2={b.height - b.padBottom}
+                    stroke="var(--ink-secondary)"
+                    strokeWidth="1.5"
+                    strokeDasharray="4 4"
+                  />
+                )}
 
-                {/* Primary GPU Roofline curve */}
-                <polyline
-                  fill="none"
-                  stroke="var(--ink-primary)"
-                  strokeWidth="3"
-                  strokeLinejoin="round"
-                  points={buildCurvePolyline(
-                    sim.primaryCurve.peakTflops,
-                    sim.primaryCurve.memBandwidthGBs,
-                  )}
-                />
+                {/* Primary Roofline curve (slope only in Step 0, full roof from Step 1+) */}
+                {showComputeRoof ? (
+                  <polyline
+                    fill="none"
+                    stroke="var(--ink-primary)"
+                    strokeWidth="3"
+                    strokeLinejoin="round"
+                    points={buildCurvePolyline(
+                      sim.primaryCurve.peakTflops,
+                      sim.primaryCurve.memBandwidthGBs,
+                    )}
+                  />
+                ) : (
+                  <polyline
+                    fill="none"
+                    stroke="var(--accent-memory)"
+                    strokeWidth="3"
+                    strokeLinejoin="round"
+                    points={buildMemorySlopePolyline(sim.primaryCurve.memBandwidthGBs)}
+                  />
+                )}
 
-                {/* Ridge Point marker */}
-                <circle cx={ridgeX} cy={ridgeY} r="4.5" fill="var(--ink-primary)" />
+                {showRidgeAndPrefill && (
+                  <>
+                    <circle cx={ridgeX} cy={ridgeY} r="4.5" fill="var(--ink-primary)" />
+                    <circle
+                      cx={prefillX}
+                      cy={prefillY}
+                      r="6"
+                      fill="var(--accent-compute)"
+                      stroke="var(--bg-surface)"
+                      strokeWidth="2"
+                    />
+                  </>
+                )}
 
-                {/* Prefill Operating Point (Cobalt Blue) */}
-                <circle
-                  cx={prefillX}
-                  cy={prefillY}
-                  r="6"
-                  fill="var(--accent-compute)"
-                  stroke="var(--bg-surface)"
-                  strokeWidth="2"
-                />
-
-                {/* Calibration Marker & Gap line */}
                 {calEval && (
                   <>
                     <line
@@ -441,10 +672,14 @@ export function RooflineInstrument({
                   </>
                 )}
 
-                {/* Draggable Decode Operating Point (Glowing Amber) */}
+                {/* Decode Operating Point (draggable from Step 2+) */}
                 <g
-                  style={{ cursor: isDragging ? 'grabbing' : 'grab', touchAction: 'none' }}
+                  style={{
+                    cursor: allowDragDecode ? (isDragging ? 'grabbing' : 'grab') : 'default',
+                    touchAction: allowDragDecode ? 'none' : 'auto',
+                  }}
                   onPointerDown={(e) => {
+                    if (!allowDragDecode) return;
                     e.stopPropagation();
                     setIsDragging(true);
                     svgRef.current?.setPointerCapture(e.pointerId);
@@ -467,8 +702,7 @@ export function RooflineInstrument({
                   />
                 </g>
 
-                {/* Non-overlapping resolved label pills */}
-                {labelMap.ridge && (
+                {showRidgeAndPrefill && labelMap.ridge && (
                   <g transform={`translate(${labelMap.ridge.x}, ${labelMap.ridge.y})`}>
                     <rect
                       width={labelMap.ridge.width}
@@ -515,7 +749,7 @@ export function RooflineInstrument({
                   </g>
                 )}
 
-                {labelMap.prefill && (
+                {showRidgeAndPrefill && labelMap.prefill && (
                   <g transform={`translate(${labelMap.prefill.x}, ${labelMap.prefill.y})`}>
                     <rect
                       width={labelMap.prefill.width}
@@ -564,89 +798,97 @@ export function RooflineInstrument({
                 )}
               </svg>
 
-              <div
-                style={{
-                  marginTop: 5,
-                  fontSize: 11,
-                  color: 'var(--ink-secondary)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <MoveHorizontal size={13} color="var(--accent-memory)" />
-                  <span>提示：可以直接在圖上左右拖曳橘色 Decode 圓點調整 Batch Size</span>
-                </span>
-                {sim.compareCurve && (
-                  <span className="mono-num">
-                    虛線對照：{sim.compareCurve.shortName}（Ridge {sim.compareCurve.ridgePoint.toFixed(0)}）
+              {allowDragDecode && (
+                <div
+                  style={{
+                    marginTop: 5,
+                    fontSize: 11,
+                    color: 'var(--ink-secondary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <MoveHorizontal size={13} color="var(--accent-memory)" />
+                    <span>提示：可以直接在圖上左右拖曳橘色 Decode 圓點調整 Batch Size</span>
                   </span>
+                  {sim.compareCurve && (
+                    <span className="mono-num">
+                      虛線對照：{sim.compareCurve.shortName}（Ridge {sim.compareCurve.ridgePoint.toFixed(0)}）
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Progressive Companion Meters */}
+            {(showUtilMeters || showTrafficSplit) && (
+              <div className="meter-list">
+                {showUtilMeters && (
+                  <div className="meter-card">
+                    <div className="hw-box-title">
+                      <span>HBM 頻寬飽和 vs 算力利用率 (Decode)</span>
+                    </div>
+                    <div style={{ fontSize: 11, display: 'flex', justifyContent: 'space-between' }} className="mono-num">
+                      <span>頻寬 {sim.decodePoint.bandwidthUtilPct.toFixed(0)}%</span>
+                      <span>算力 {sim.decodePoint.computeUtilPct.toFixed(1)}%</span>
+                    </div>
+                    <div className="meter-bar-bg">
+                      <div
+                        style={{
+                          width: `${sim.decodePoint.bandwidthUtilPct}%`,
+                          background: 'var(--accent-memory)',
+                        }}
+                      />
+                    </div>
+                    <div className="meter-bar-bg">
+                      <div
+                        style={{
+                          width: `${sim.decodePoint.computeUtilPct}%`,
+                          background: 'var(--accent-compute)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {showTrafficSplit && (
+                  <div className="meter-card">
+                    <div className="hw-box-title">
+                      <span>單步記憶體搬運佔比（Weights vs KV Cache）</span>
+                    </div>
+                    <div style={{ fontSize: 11, display: 'flex', justifyContent: 'space-between' }} className="mono-num">
+                      <span style={{ color: 'var(--accent-memory)' }}>
+                        Weights {sim.decodePoint.weightTrafficSharePct.toFixed(0)}%
+                      </span>
+                      <span style={{ color: 'var(--accent-compute)' }}>
+                        KV Read {sim.decodePoint.kvTrafficSharePct.toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="meter-bar-bg" style={{ height: 14 }}>
+                      <div
+                        style={{
+                          width: `${sim.decodePoint.weightTrafficSharePct}%`,
+                          background: 'var(--accent-memory)',
+                        }}
+                      />
+                      <div
+                        style={{
+                          width: `${sim.decodePoint.kvTrafficSharePct}%`,
+                          background: 'var(--accent-compute)',
+                        }}
+                      />
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                      當 KV Read 佔比逼近或超過 Weights，拉高 Batch 也救不動算術強度。
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
-
-            {/* Companion Utilization & Memory Traffic Breakdown */}
-            <div className="meter-list">
-              <div className="meter-card">
-                <div className="hw-box-title">
-                  <span>HBM 頻寬飽和 vs 算力利用率 (Decode)</span>
-                </div>
-                <div style={{ fontSize: 11, display: 'flex', justifyContent: 'space-between' }} className="mono-num">
-                  <span>頻寬 {sim.decodePoint.bandwidthUtilPct.toFixed(0)}%</span>
-                  <span>算力 {sim.decodePoint.computeUtilPct.toFixed(1)}%</span>
-                </div>
-                <div className="meter-bar-bg">
-                  <div
-                    style={{
-                      width: `${sim.decodePoint.bandwidthUtilPct}%`,
-                      background: 'var(--accent-memory)',
-                    }}
-                  />
-                </div>
-                <div className="meter-bar-bg">
-                  <div
-                    style={{
-                      width: `${sim.decodePoint.computeUtilPct}%`,
-                      background: 'var(--accent-compute)',
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="meter-card">
-                <div className="hw-box-title">
-                  <span>單步記憶體搬運佔比（Weights vs KV Cache）</span>
-                </div>
-                <div style={{ fontSize: 11, display: 'flex', justifyContent: 'space-between' }} className="mono-num">
-                  <span style={{ color: 'var(--accent-memory)' }}>
-                    Weights {sim.decodePoint.weightTrafficSharePct.toFixed(0)}%
-                  </span>
-                  <span style={{ color: 'var(--accent-compute)' }}>
-                    KV Read {sim.decodePoint.kvTrafficSharePct.toFixed(0)}%
-                  </span>
-                </div>
-                <div className="meter-bar-bg" style={{ height: 14 }}>
-                  <div
-                    style={{
-                      width: `${sim.decodePoint.weightTrafficSharePct}%`,
-                      background: 'var(--accent-memory)',
-                    }}
-                  />
-                  <div
-                    style={{
-                      width: `${sim.decodePoint.kvTrafficSharePct}%`,
-                      background: 'var(--accent-compute)',
-                    }}
-                  />
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                  當 KV Read 佔比逼近或超過 Weights，拉高 Batch 也救不動算術強度。
-                </div>
-              </div>
-            </div>
+            )}
 
             {calEval && (
               <div
@@ -678,9 +920,7 @@ export function RooflineInstrument({
               </div>
               <div className="kpi-tile">
                 <span className="kpi-label">硬體轉折點 Ridge</span>
-                <span className="kpi-value mono-num">
-                  {sim.primaryCurve.ridgePoint.toFixed(0)}
-                </span>
+                <span className="kpi-value mono-num">{sim.primaryCurve.ridgePoint.toFixed(0)}</span>
                 <span className="kpi-sub mono-num">
                   {sim.primaryCurve.peakTflops}T / {sim.primaryCurve.memBandwidthGBs}G
                 </span>
@@ -708,167 +948,173 @@ export function RooflineInstrument({
           </div>
         </div>
 
-        {/* Control Deck */}
-        <div className="control-deck" aria-label="Roofline 實驗參數控制">
-          <div className="preset-grid">
-            <SegmentedControl
-              label="主戰 GPU 規格"
-              value={gpuId}
-              options={GPU_PRESETS.map((g) => ({ value: g.id, label: g.shortName, title: g.note }))}
-              onChange={setGpuId}
-            />
-            <SegmentedControl
-              label="虛線對照卡（觀察 Ridge 位移）"
-              value={compareGpuId}
-              options={[
-                { value: 'none', label: '無對照' },
-                ...GPU_PRESETS.filter((g) => g.id !== gpuId).map((g) => ({
-                  value: g.id,
-                  label: g.shortName.replace(' ★', ''),
-                })),
-              ]}
-              onChange={setCompareGpuId}
-            />
-          </div>
+        {/* Full Control Deck only in Sandbox Mode */}
+        {mode === 'sandbox' && (
+          <div className="control-deck" aria-label="Roofline 實驗參數控制">
+            <div className="preset-grid">
+              <SegmentedControl
+                label="主戰 GPU 規格"
+                value={gpuId}
+                options={GPU_PRESETS.map((g) => ({ value: g.id, label: g.shortName, title: g.note }))}
+                onChange={setGpuId}
+              />
+              <SegmentedControl
+                label="虛線對照卡（觀察 Ridge 位移）"
+                value={compareGpuId}
+                options={[
+                  { value: 'none', label: '無對照' },
+                  ...GPU_PRESETS.filter((g) => g.id !== gpuId).map((g) => ({
+                    value: g.id,
+                    label: g.shortName.replace(' ★', ''),
+                  })),
+                ]}
+                onChange={setCompareGpuId}
+              />
+            </div>
 
-          <div className="preset-grid">
-            <SegmentedControl
-              label="模型規模"
-              value={modelId}
-              options={MODEL_PRESETS.map((m) => ({
-                value: m.id,
-                label: m.shortName,
-                title: m.note,
-              }))}
-              onChange={setModelId}
-            />
-            <SegmentedControl
-              label="權重與 KV 精度"
-              value={precisionId}
-              options={PRECISION_PRESETS.map((p) => ({
-                value: p.id,
-                label: p.shortLabel,
-                title: p.note,
-              }))}
-              onChange={setPrecisionId}
-            />
-          </div>
+            <div className="preset-grid">
+              <SegmentedControl
+                label="模型規模"
+                value={modelId}
+                options={MODEL_PRESETS.map((m) => ({
+                  value: m.id,
+                  label: m.shortName,
+                  title: m.note,
+                }))}
+                onChange={setModelId}
+              />
+              <SegmentedControl
+                label="權重與 KV 精度"
+                value={precisionId}
+                options={PRECISION_PRESETS.map((p) => ({
+                  value: p.id,
+                  label: p.shortLabel,
+                  title: p.note,
+                }))}
+                onChange={setPrecisionId}
+              />
+            </div>
 
-          <div className="slider-grid">
-            <LabSlider
-              id="rf-batch-slider"
-              label="併發 Batch Size (B)"
-              value={batchSize}
-              min={1}
-              max={1024}
-              scale="log2"
-              unit="reqs"
-              hint="B=1 時每搬一次權重只算 1 token；拉大 B 可分攤權重搬運"
-              onChange={setBatchSize}
-            />
-            <LabSlider
-              id="rf-context-slider"
-              label="Context 長度 (S)"
-              value={contextLen}
-              min={128}
-              max={16384}
-              scale="log2"
-              unit="tokens"
-              hint="序列越長，每筆請求需讀取的 KV Cache 越重，AI 天花板下降"
-              onChange={setContextLen}
-            />
-            <LabSlider
-              id="rf-prompt-slider"
-              label="Prefill Prompt 長度"
-              value={promptLen}
-              min={64}
-              max={4096}
-              scale="log2"
-              unit="tokens"
-              hint="對比藍色 Prefill 點為何天然落在右側 Compute-Bound 屋頂"
-              onChange={setPromptLen}
-            />
+            <div className="slider-grid">
+              <LabSlider
+                id="rf-batch-slider"
+                label="併發 Batch Size (B)"
+                value={batchSize}
+                min={1}
+                max={1024}
+                scale="log2"
+                unit="reqs"
+                hint="B=1 時每搬一次權重只算 1 token；拉大 B 可分攤權重搬運"
+                onChange={setBatchSize}
+              />
+              <LabSlider
+                id="rf-context-slider"
+                label="Context 長度 (S)"
+                value={contextLen}
+                min={128}
+                max={16384}
+                scale="log2"
+                unit="tokens"
+                hint="序列越長，每筆請求需讀取的 KV Cache 越重，AI 天花板下降"
+                onChange={setContextLen}
+              />
+              <LabSlider
+                id="rf-prompt-slider"
+                label="Prefill Prompt 長度"
+                value={promptLen}
+                min={64}
+                max={4096}
+                scale="log2"
+                unit="tokens"
+                hint="對比藍色 Prefill 點為何天然落在右側 Compute-Bound 屋頂"
+                onChange={setPromptLen}
+              />
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
-      <GuidedReadingPane
-        instrument={instrument}
-        completedExperimentIds={completedIds}
-        calibrationPanel={
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-            <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-              填入實測輸出吞吐量（tokens/s）與並發數，在 Roofline 圖上畫出紫色實測菱形並算出硬體效率。
-            </div>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn-primary-soft"
-                onClick={() => {
-                  setGpuId('t4');
-                  setModelId('smollm2-135m');
-                  setPrecisionId('int4');
-                  setBatchSize(4);
-                  setContextLen(128);
-                  setCal({
-                    enabled: true,
-                    tokPerSec: 861.15,
-                    batchSize: 4,
-                    label: 'Stage 5 T4 C=4',
-                  });
-                }}
-              >
-                <Sparkles size={13} />
-                <span>載入 Stage 5 T4 C=4 實測</span>
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setCal((prev) => ({ ...prev, enabled: !prev.enabled }))}
-              >
-                {cal.enabled ? '隱藏實測菱形' : '顯示實測菱形'}
-              </button>
-            </div>
-            <div className="cal-grid">
-              <label className="cal-field">
-                <span>實測吞吐 (tok/s)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="1"
-                  className="cal-input mono-num"
-                  value={cal.tokPerSec}
-                  onChange={(e) =>
-                    setCal((prev) => ({
-                      ...prev,
+      {mode === 'guided' ? (
+        renderGuidedCard()
+      ) : (
+        <GuidedReadingPane
+          instrument={instrument}
+          completedExperimentIds={completedIds}
+          calibrationPanel={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                填入實測輸出吞吐量（tokens/s）與並發數，在 Roofline 圖上畫出紫色實測菱形並算出硬體效率。
+              </div>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn-primary-soft"
+                  onClick={() => {
+                    setGpuId('t4');
+                    setModelId('smollm2-135m');
+                    setPrecisionId('int4');
+                    setBatchSize(4);
+                    setContextLen(128);
+                    setCal({
                       enabled: true,
-                      tokPerSec: Math.max(1, Number(e.target.value) || 1),
-                    }))
-                  }
-                />
-              </label>
-              <label className="cal-field">
-                <span>實測 Batch Size</span>
-                <input
-                  type="number"
-                  step="1"
-                  min="1"
-                  max="1024"
-                  className="cal-input mono-num"
-                  value={cal.batchSize}
-                  onChange={(e) =>
-                    setCal((prev) => ({
-                      ...prev,
-                      enabled: true,
-                      batchSize: Math.max(1, Math.min(1024, Number(e.target.value) || 1)),
-                    }))
-                  }
-                />
-              </label>
+                      tokPerSec: 861.15,
+                      batchSize: 4,
+                      label: 'Stage 5 T4 C=4',
+                    });
+                  }}
+                >
+                  <Sparkles size={13} />
+                  <span>載入 Stage 5 T4 C=4 實測</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setCal((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                >
+                  {cal.enabled ? '隱藏實測菱形' : '顯示實測菱形'}
+                </button>
+              </div>
+              <div className="cal-grid">
+                <label className="cal-field">
+                  <span>實測吞吐 (tok/s)</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="1"
+                    className="cal-input mono-num"
+                    value={cal.tokPerSec}
+                    onChange={(e) =>
+                      setCal((prev) => ({
+                        ...prev,
+                        enabled: true,
+                        tokPerSec: Math.max(1, Number(e.target.value) || 1),
+                      }))
+                    }
+                  />
+                </label>
+                <label className="cal-field">
+                  <span>實測 Batch Size</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="1"
+                    max="1024"
+                    className="cal-input mono-num"
+                    value={cal.batchSize}
+                    onChange={(e) =>
+                      setCal((prev) => ({
+                        ...prev,
+                        enabled: true,
+                        batchSize: Math.max(1, Math.min(1024, Number(e.target.value) || 1)),
+                      }))
+                    }
+                  />
+                </label>
+              </div>
             </div>
-          </div>
-        }
-      />
+          }
+        />
+      )}
     </>
   );
 }
