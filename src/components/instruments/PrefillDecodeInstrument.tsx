@@ -11,13 +11,16 @@ import {
 import { MODEL_PRESETS, getModelSpec, type ModelId } from '../../physics/models';
 import {
   comparePrefillDecodeCalibration,
+  elapsedMsToVisualProgress,
   simulatePrefillDecode,
+  visualProgressToElapsedMs,
   type PrefillDecodeCalibrationInput,
 } from '../../physics/prefillDecode';
 import { GlossaryTerm } from '../controls/GlossaryTerm';
 import { LabSlider } from '../controls/LabSlider';
 import { ModeSwitchBar, type InstrumentMode } from '../controls/ModeSwitchBar';
 import { SegmentedControl } from '../controls/SegmentedControl';
+import { ColabRecipeBox } from '../panels/ColabRecipeBox';
 import { GuidedReadingPane } from '../panels/GuidedReadingPane';
 import { GuidedStoryCard } from '../panels/GuidedStoryCard';
 
@@ -122,6 +125,20 @@ export function PrefillDecodeInstrument({
     [gpuId, modelId, precisionId, promptTokens, outputTokens, queueWaitMs, overheadMsPerStep],
   );
 
+  const bf16Baseline = useMemo(
+    () =>
+      simulatePrefillDecode({
+        gpuId,
+        modelId,
+        precisionId: 'bf16',
+        promptTokens,
+        outputTokens,
+        queueWaitMs,
+        overheadMsPerStep,
+      }),
+    [gpuId, modelId, promptTokens, outputTokens, queueWaitMs, overheadMsPerStep],
+  );
+
   const gpuSpec = getGpuSpec(gpuId);
   const modelSpec = getModelSpec(modelId);
 
@@ -162,7 +179,13 @@ export function PrefillDecodeInstrument({
     };
   }, [isPlaying]);
 
-  const currentElapsedMs = playProgress * sim.totalLatencyMs;
+  const currentElapsedMs = visualProgressToElapsedMs(
+    playProgress,
+    sim.ttftMs,
+    sim.totalLatencyMs,
+  );
+  const playheadLeftPct =
+    sim.totalLatencyMs > 0 ? Math.min(99.5, (currentElapsedMs / sim.totalLatencyMs) * 100) : 0;
   const currentPhase: 'queue' | 'prefill' | 'decode' =
     currentElapsedMs < queueWaitMs
       ? 'queue'
@@ -213,10 +236,10 @@ export function PrefillDecodeInstrument({
     if (sim.totalLatencyMs <= 0) return;
     if (target === 'prefill') {
       const midPrefillMs = queueWaitMs + sim.prefillMs * 0.5;
-      setPlayProgress(Math.min(0.95, Math.max(0.01, midPrefillMs / sim.totalLatencyMs)));
+      setPlayProgress(elapsedMsToVisualProgress(midPrefillMs, sim.ttftMs, sim.totalLatencyMs));
     } else {
       const midDecodeMs = sim.ttftMs + Math.max(0, sim.totalLatencyMs - sim.ttftMs) * 0.55;
-      setPlayProgress(Math.min(0.98, Math.max(0.05, midDecodeMs / sim.totalLatencyMs)));
+      setPlayProgress(elapsedMsToVisualProgress(midDecodeMs, sim.ttftMs, sim.totalLatencyMs));
       setHasInspectedDecode(true);
     }
   };
@@ -230,14 +253,14 @@ export function PrefillDecodeInstrument({
           stepTitle="兩階段拆解：Prefill（讀題）vs Decode（吐字）"
           narrative={
             <>
-              送出請求後 GPU 會先經過 <strong>Prefill</strong>（吃算力、算出第 1 顆字並決定{' '}
-              <GlossaryTerm id="ttft">TTFT</GlossaryTerm>），接著進入 <strong>Decode</strong>（每吐 1 顆字都要重搬一次{' '}
+              送出請求後 GPU 會先經過 <GlossaryTerm id="prefill">Prefill</GlossaryTerm>（吃算力、算出第 1 顆字並決定{' '}
+              <GlossaryTerm id="ttft">TTFT</GlossaryTerm>），接著進入 <GlossaryTerm id="decode">Decode</GlossaryTerm>（每吐 1 顆字都要重搬一次{' '}
               <GlossaryTerm id="weights">權重</GlossaryTerm>，決定 <GlossaryTerm id="tpot">TPOT</GlossaryTerm>）。
             </>
           }
           actionPrompt="點下面兩個「定格」按鈕，比較 Prefill 與 Decode 時右邊 Tensor Core 瓷磚的亮燈差異。"
           actionDone={hasInspectedDecode}
-          liveFeedback="看清楚對比了嗎？Prefill 16 塊算力瓷磚幾乎全亮；一進 Decode 只剩 1 塊微亮，只因為貨車頻寬 100% 在搬權重！"
+          liveFeedback={`目前模擬：Prefill 算力利用率達 ${sim.prefillComputeUtilPct.toFixed(0)}%，進到 Decode 卻掉到 ${sim.decodeComputeUtilPct.toFixed(1)}%（頻寬利用率 ${sim.decodeBandwidthUtilPct.toFixed(0)}%）！`}
           stepControl={
             <div className="btn-row">
               <button
@@ -280,7 +303,7 @@ export function PrefillDecodeInstrument({
           }
           actionPrompt="把 Prompt 長度拉到 4,096 tokens 以上，觀察上面 TTFT 與 TPOT 的變化幅度。"
           actionDone={promptTokens >= 4096}
-          liveFeedback="藍色 Prefill 條與 TTFT 暴增了數倍，但每個字的 TPOT 幾乎維持在十幾毫秒——兩者瓶頸完全不同！"
+          liveFeedback={`在 ${gpuSpec.shortName} 上，Prompt=${promptTokens} tokens 時 TTFT 升至 ${formatMs(sim.ttftMs)}，但每顆字的 TPOT 仍維持 ${sim.tpotMs !== null ? `${sim.tpotMs.toFixed(1)} ms/tok` : 'N/A'}——兩者瓶頸完全不同！`}
           stepControl={
             <LabSlider
               id="pd-guided-prompt"
@@ -314,7 +337,7 @@ export function PrefillDecodeInstrument({
           }
           actionPrompt="在下方將模型精度從 BF16 切換到 FP8 或 INT4 AWQ。"
           actionDone={precisionId === 'fp8' || precisionId === 'int4'}
-          liveFeedback="TPOT 立刻大幅縮短、左側 HBM 水位也同步下降——這就是單卡用 24 GB GPU 跑順 8B 模型的標準起手式。"
+          liveFeedback={`權重從 BF16 的 ${bf16Baseline.weightsGiB.toFixed(1)} GiB 降到 ${sim.weightsGiB.toFixed(1)} GiB，TPOT 也從 ${bf16Baseline.tpotMs !== null ? bf16Baseline.tpotMs.toFixed(1) : 'N/A'} ms 降到 ${sim.tpotMs !== null ? sim.tpotMs.toFixed(1) : 'N/A'} ms！`}
           stepControl={
             <SegmentedControl
               label="模型精度 / 量化"
@@ -341,12 +364,13 @@ export function PrefillDecodeInstrument({
         stepTitle="真實世界為何比理論慢？排隊與固定開銷"
         narrative={
           <>
-            理論物理公式只算了純硬體時間；在真實服務上，請求可能先在佇列排隊（灰條），而且每吐一個字都要付一次 CUDA Kernel 啟動與 Python 排程開銷。
+            理論物理公式只算了純硬體時間；在真實服務上，請求可能先在佇列排隊（灰條），而且每吐一個字都要付一次{' '}
+            <GlossaryTerm id="cuda-kernel">CUDA Kernel 與排程開銷</GlossaryTerm>。
           </>
         }
         actionPrompt="試著拉高「排隊等待」，或把「單步排程開銷」降到 0 ms 對比純硬體下限。"
         actionDone={hasChangedStep4Tuning}
-        liveFeedback="你已經看穿所有 TTFT / TPOT 延遲的拆解來源了！按下方即可進入完整自由實驗台。"
+        liveFeedback={`目前包含排隊 ${queueWaitMs} ms、單步固定開銷 ${overheadMsPerStep.toFixed(1)} ms，總延遲 ${formatMs(sim.totalLatencyMs)}。按下方即可解鎖完整自由實驗台！`}
         stepControl={
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <LabSlider
@@ -576,7 +600,7 @@ export function PrefillDecodeInstrument({
                 <div className="timeline-seg-decode" style={{ width: `${decodeSharePct}%` }} />
                 <div
                   className="timeline-playhead"
-                  style={{ left: `${Math.min(99.5, playProgress * 100)}%` }}
+                  style={{ left: `${playheadLeftPct}%` }}
                 />
               </div>
 
@@ -592,7 +616,8 @@ export function PrefillDecodeInstrument({
                   setIsPlaying(false);
                   const next = Number(e.target.value) / 1000;
                   setPlayProgress(next);
-                  if (next * sim.totalLatencyMs >= sim.ttftMs) {
+                  const nextMs = visualProgressToElapsedMs(next, sim.ttftMs, sim.totalLatencyMs);
+                  if (nextMs >= sim.ttftMs) {
                     setHasInspectedDecode(true);
                   }
                 }}
@@ -843,6 +868,8 @@ export function PrefillDecodeInstrument({
                   />
                 </label>
               </div>
+
+              <ColabRecipeBox instrument="prefill-decode" />
             </div>
           }
         />

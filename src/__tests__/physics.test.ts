@@ -8,7 +8,9 @@ import {
 import { computeKvBytesPerToken, getModelSpec } from '../physics/models';
 import {
   comparePrefillDecodeCalibration,
+  elapsedMsToVisualProgress,
   simulatePrefillDecode,
+  visualProgressToElapsedMs,
 } from '../physics/prefillDecode';
 import {
   batchSizeFromTargetAI,
@@ -106,6 +108,19 @@ describe('Prefill vs Decode Simulator', () => {
     expect(diff.measuredEndToEndMs).toBeCloseTo(6.96 + 2.59 * 31, 4);
     expect(diff.tpotRatio!).toBeGreaterThan(2.2);
     expect(diff.diagnosisText).toContain('CUDA kernel');
+  });
+
+  it('maps two-zone visual pacing cleanly at boundaries and round-trips accurately', () => {
+    expect(visualProgressToElapsedMs(0, 20, 1000)).toBeCloseTo(0, 6);
+    expect(visualProgressToElapsedMs(0.35, 20, 1000)).toBeCloseTo(20, 6);
+    expect(visualProgressToElapsedMs(1, 20, 1000)).toBeCloseTo(1000, 6);
+
+    const midDecodeProgress = elapsedMsToVisualProgress(510, 20, 1000);
+    expect(visualProgressToElapsedMs(midDecodeProgress, 20, 1000)).toBeCloseTo(510, 4);
+
+    // Edge case: 1-token output (totalLatencyMs === ttftMs)
+    expect(visualProgressToElapsedMs(0.5, 25, 25)).toBeCloseTo(12.5, 6);
+    expect(elapsedMsToVisualProgress(12.5, 25, 25)).toBeCloseTo(0.5, 6);
   });
 });
 

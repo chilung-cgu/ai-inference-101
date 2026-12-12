@@ -27,6 +27,7 @@ import { GlossaryTerm } from '../controls/GlossaryTerm';
 import { LabSlider } from '../controls/LabSlider';
 import { ModeSwitchBar, type InstrumentMode } from '../controls/ModeSwitchBar';
 import { SegmentedControl } from '../controls/SegmentedControl';
+import { ColabRecipeBox } from '../panels/ColabRecipeBox';
 import { GuidedReadingPane } from '../panels/GuidedReadingPane';
 import { GuidedStoryCard } from '../panels/GuidedStoryCard';
 
@@ -178,6 +179,9 @@ export function RooflineInstrument({
   const allowDragDecode = mode === 'sandbox' || guidedStep >= 2;
   const showUtilMeters = mode === 'sandbox' || guidedStep >= 2;
   const showTrafficSplit = mode === 'sandbox' || guidedStep >= 3;
+  const showRidgeKpi = mode === 'sandbox' || guidedStep >= 1;
+  const showThroughputKpi = mode === 'sandbox' || guidedStep >= 2;
+  const kpiColClass = showThroughputKpi ? '' : showRidgeKpi ? ' three-col' : ' two-col';
 
   const goToStep = (nextIdx: number) => {
     // Entering Step 3 (Context Length pullback) at B=1 hides the effect; auto-bump to 256 if < 128.
@@ -280,12 +284,13 @@ export function RooflineInstrument({
           narrative={
             <>
               這張是 <GlossaryTerm id="log-log">雙對數座標</GlossaryTerm> 圖：橘色斜坡代表 GPU 的「記憶體頻寬上限」。單筆 Decode（橘點）的{' '}
-              <GlossaryTerm id="ai">算術強度</GlossaryTerm> 只有約 1，所以它被壓在左下角斜坡上。
+              <GlossaryTerm id="ai">算術強度</GlossaryTerm> 只有約 1，所以它被壓在左下角斜坡上，遠低於規格表的{' '}
+              <GlossaryTerm id="flops">TFLOPS</GlossaryTerm> 峰值。
             </>
           }
           actionPrompt="試著把主戰 GPU 從 L4 (300 GB/s) 切換到 H100 (3,350 GB/s)，看整條頻寬斜坡怎麼移動。"
           actionDone={hasSwitchedGpuStep0 || gpuId !== 'l4'}
-          liveFeedback="H100 換上 3,350 GB/s 的 HBM3 後，整條頻寬斜坡往上跳了 11 倍——這就是為什麼高頻寬 HBM 是 AI 推論卡這麼貴的核心原因！"
+          liveFeedback={`目前選用 ${sim.primaryCurve.shortName}（頻寬 ${sim.primaryCurve.memBandwidthGBs} GB/s），Decode B=${batchSize} 可達算力為 ${sim.decodePoint.attainableTflops.toFixed(2)} TFLOPS——頻寬越寬，斜坡就越高！`}
           stepControl={
             <SegmentedControl
               label="主戰 GPU 規格（比較頻寬斜坡）"
@@ -308,6 +313,12 @@ export function RooflineInstrument({
     }
 
     if (guidedStep === 1) {
+      const compareText = sim.compareCurve
+        ? sim.compareCurve.ridgePoint < sim.primaryCurve.ridgePoint
+          ? `對照卡 ${sim.compareCurve.shortName} 的 Ridge Point 是 ${sim.compareCurve.ridgePoint.toFixed(0)}，比主戰卡 ${sim.primaryCurve.shortName}（${sim.primaryCurve.ridgePoint.toFixed(0)}）更低，代表它更快撞上算力平頂！`
+          : `對照卡 ${sim.compareCurve.shortName} 的 Ridge Point 是 ${sim.compareCurve.ridgePoint.toFixed(0)}，高於主戰卡 ${sim.primaryCurve.shortName}（${sim.primaryCurve.ridgePoint.toFixed(0)}），需要更大批次才會進入算力區。`
+        : '請打開一張虛線對照卡比較兩張 GPU 的 Ridge Point。';
+
       return (
         <GuidedStoryCard
           stepIndex={1}
@@ -319,9 +330,9 @@ export function RooflineInstrument({
               <GlossaryTerm id="ridge">Ridge Point</GlossaryTerm>。注意右邊藍色 <strong>Prefill 點</strong>天生就在算力平頂上！
             </>
           }
-          actionPrompt="在下方打開一張「虛線對照卡」（例如對照 H100 或 L4），比較兩張卡的 Ridge Point 位置。"
+          actionPrompt="在下方打開一張「虛線對照卡」（例如對照 H100、A100 或 T4），比較兩張卡的 Ridge Point 位置。"
           actionDone={compareGpuId !== 'none'}
-          liveFeedback="看到了嗎？H100 不只平頂更高，因為它的頻寬也放大了 11 倍，它的轉折點（295）反而比 L4（403）更容易達到算力滿載！"
+          liveFeedback={compareText}
           stepControl={
             <SegmentedControl
               label="虛線對照卡"
@@ -351,12 +362,13 @@ export function RooflineInstrument({
           stepTitle="把橘色 Decode 點往右拉：Batch Size 的魔力"
           narrative={
             <>
-              如果同時讓 64 或 256 位使用者一起 Decode，GPU 只要從記憶體搬一次權重就能算出所有人的下一個字——算術強度立刻隨 Batch 倍增，算力不再空轉！
+              如果同時讓多位使用者一起 Decode（拉高 <GlossaryTerm id="batch-size">Batch Size</GlossaryTerm>），GPU 只要搬一次權重就能算出所有人的下一個字——這正是{' '}
+              <GlossaryTerm id="continuous-batching">Continuous Batching</GlossaryTerm> 提升總吞吐量的核心原理。
             </>
           }
           actionPrompt="直接抓圖上的橘色 Decode 圓點往右拖，或用下方滑桿把 Batch Size 拉到 64 以上。"
           actionDone={batchSize >= 64}
-          liveFeedback="橘點沿著頻寬斜坡一路往上爬，整批總吞吐（tok/s）也跟著倍增；這就是 vLLM 用 Continuous Batching 拼命塞滿批次的原因。"
+          liveFeedback={`目前 Batch=${batchSize} 時，算術強度來到 ${sim.decodePoint.ai.toFixed(1)} FLOPs/Byte，整批總吞吐衝上 ${sim.decodePoint.throughputTokPerSec.toFixed(0)} tok/s！`}
           stepControl={
             <LabSlider
               id="rf-guided-batch"
@@ -376,6 +388,10 @@ export function RooflineInstrument({
       );
     }
 
+    const oomBridge = !sim.fitsInVram
+      ? ` 順便注意上方紅燈：這組設定總共需要 ${sim.totalVramGiB.toFixed(1)} GiB，已超過單卡 ${sim.usableVramGiB} GiB 上限（OOM）——這正是下一台「03 KV Cache 水位儀」要帶你精算的關鍵！`
+      : '';
+
     return (
       <GuidedStoryCard
         stepIndex={3}
@@ -383,13 +399,13 @@ export function RooflineInstrument({
         stepTitle="高階陷阱：長 Context 如何把大 Batch 拉回頻寬牆"
         narrative={
           <>
-            即使把 Batch 拉到 256，只要對話越來越長，每筆請求還是得把自己的全部{' '}
+            即使把 Batch 拉到 256，只要 <GlossaryTerm id="prompt-vs-context">Context 長度</GlossaryTerm> 越來越長，每筆請求還是得把自己的全部{' '}
             <GlossaryTerm id="kv-cache">KV Cache</GlossaryTerm> 搬出來算一遍——這塊資料量會把高 Batch 再度拉回左側頻寬區！
           </>
         }
         actionPrompt="把 Context 長度拉到 8,192 tokens 以上，觀察下方的「KV Read 搬運佔比條」與橘點動向。"
         actionDone={contextLen >= 8192 && batchSize >= 128}
-        liveFeedback="KV Cache 搬運佔比暴漲、算術強度不升反降！這就是長文本推論最容易被忽略的效能天花板。"
+        liveFeedback={`KV Read 搬運佔比已達 ${sim.decodePoint.kvTrafficSharePct.toFixed(0)}%，Decode 算術強度被壓在 ${sim.decodePoint.ai.toFixed(1)} FLOPs/Byte。${oomBridge}`}
         stepControl={
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <LabSlider
@@ -909,8 +925,8 @@ export function RooflineInstrument({
               </div>
             )}
 
-            {/* 4-Tile KPI Strip */}
-            <div className="kpi-strip">
+            {/* Progressive KPI Strip: 2 tiles in Step 1, 3 tiles in Step 2, all 4 tiles in Step 3+ / Sandbox */}
+            <div className={`kpi-strip${kpiColClass}`}>
               <div className="kpi-tile">
                 <span className="kpi-label">Decode 算術強度</span>
                 <span className="kpi-value mono-num" style={{ color: 'var(--accent-memory)' }}>
@@ -918,13 +934,15 @@ export function RooflineInstrument({
                 </span>
                 <span className="kpi-sub mono-num">FLOPs / Byte</span>
               </div>
-              <div className="kpi-tile">
-                <span className="kpi-label">硬體轉折點 Ridge</span>
-                <span className="kpi-value mono-num">{sim.primaryCurve.ridgePoint.toFixed(0)}</span>
-                <span className="kpi-sub mono-num">
-                  {sim.primaryCurve.peakTflops}T / {sim.primaryCurve.memBandwidthGBs}G
-                </span>
-              </div>
+              {showRidgeKpi && (
+                <div className="kpi-tile">
+                  <span className="kpi-label">硬體轉折點 Ridge</span>
+                  <span className="kpi-value mono-num">{sim.primaryCurve.ridgePoint.toFixed(0)}</span>
+                  <span className="kpi-sub mono-num">
+                    {sim.primaryCurve.peakTflops}T / {sim.primaryCurve.memBandwidthGBs}G
+                  </span>
+                </div>
+              )}
               <div className="kpi-tile">
                 <span className="kpi-label">預估可達效能</span>
                 <span className="kpi-value mono-num" style={{ color: 'var(--accent-compute)' }}>
@@ -932,18 +950,20 @@ export function RooflineInstrument({
                 </span>
                 <span className="kpi-sub mono-num">TFLOPS</span>
               </div>
-              <div className="kpi-tile">
-                <span className="kpi-label">批次總吞吐</span>
-                <span className="kpi-value mono-num">
-                  {sim.decodePoint.throughputTokPerSec >= 1000
-                    ? `${(sim.decodePoint.throughputTokPerSec / 1000).toFixed(2)}k`
-                    : sim.decodePoint.throughputTokPerSec.toFixed(0)}{' '}
-                  tok/s
-                </span>
-                <span className="kpi-sub mono-num">
-                  單步 {sim.decodePoint.stepTimeMs.toFixed(2)} ms
-                </span>
-              </div>
+              {showThroughputKpi && (
+                <div className="kpi-tile">
+                  <span className="kpi-label">批次總吞吐</span>
+                  <span className="kpi-value mono-num">
+                    {sim.decodePoint.throughputTokPerSec >= 1000
+                      ? `${(sim.decodePoint.throughputTokPerSec / 1000).toFixed(2)}k`
+                      : sim.decodePoint.throughputTokPerSec.toFixed(0)}{' '}
+                    tok/s
+                  </span>
+                  <span className="kpi-sub mono-num">
+                    單步 {sim.decodePoint.stepTimeMs.toFixed(2)} ms
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1111,6 +1131,8 @@ export function RooflineInstrument({
                   />
                 </label>
               </div>
+
+              <ColabRecipeBox instrument="roofline" />
             </div>
           }
         />

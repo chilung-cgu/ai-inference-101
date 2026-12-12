@@ -287,6 +287,37 @@ export function BasicsWarmupInstrument({ onFinishToPrefill }: BasicsWarmupInstru
             </div>
           </div>
         </div>
+
+        {/* Dual Micro-Stopwatch Comparison */}
+        <div className="stopwatch-pair" aria-label="貨車搬運與工廠計算耗時對比">
+          <div className="meter-card">
+            <div className="hw-box-title">
+              <span>貨車搬運耗時（讀 15 GiB 權重）</span>
+              <span className="mono-num" style={{ color: 'var(--accent-memory)' }}>
+                50.0 ms
+              </span>
+            </div>
+            <div className="meter-bar-bg">
+              <div style={{ width: '74%', background: 'var(--accent-memory)' }} />
+            </div>
+          </div>
+          <div className="meter-card">
+            <div className="hw-box-title">
+              <span>工廠計算耗時（算 {isBatchScenario ? '512 個字' : '1 個字'}）</span>
+              <span className="mono-num" style={{ color: 'var(--accent-compute)' }}>
+                {isBatchScenario ? '68.0 ms' : '0.13 ms'}
+              </span>
+            </div>
+            <div className="meter-bar-bg">
+              <div
+                style={{
+                  width: isBatchScenario ? '100%' : '2%',
+                  background: 'var(--accent-compute)',
+                }}
+              />
+            </div>
+          </div>
+        </div>
       </div>
     );
   };
@@ -335,8 +366,10 @@ export function BasicsWarmupInstrument({ onFinishToPrefill }: BasicsWarmupInstru
           narrative={
             <>
               訓練好的模型是一包幾十億個數字（<GlossaryTerm id="weights">模型權重</GlossaryTerm>），必須整個搬進 GPU 的{' '}
-              <GlossaryTerm id="vram">VRAM</GlossaryTerm> 才跑得動。用{' '}
-              <GlossaryTerm id="quantization">量化</GlossaryTerm> 把每個數字縮水，是單卡救命關鍵。
+              <GlossaryTerm id="vram">VRAM</GlossaryTerm>（L4 因開啟{' '}
+              <GlossaryTerm id="ecc">ECC</GlossaryTerm>，24 GB 實測可用 22.5 GiB），滿了就會{' '}
+              <GlossaryTerm id="oom">OOM</GlossaryTerm>。用{' '}
+              <GlossaryTerm id="quantization">量化</GlossaryTerm> 把數字縮水，是單卡救命關鍵。
             </>
           }
           actionPrompt="把精度從 BF16 切換成 INT4，或試試點選 Llama-3-70B 看 L4 22.5 GiB 水槽發生什麼事。"

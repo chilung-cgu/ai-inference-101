@@ -54,6 +54,7 @@ export function GlossaryTerm({ id, children }: GlossaryTermProps) {
           </span>
           <span className="glossary-card-body">{entry.plainDef}</span>
           <span className="glossary-card-example mono-num">例子：{entry.concreteExample}</span>
+          <span className="glossary-diff-line">{entry.commonlyConfusedWith}</span>
         </span>
       )}
     </span>

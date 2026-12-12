@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
-import { Activity, ChevronDown, Moon, Sun, X } from 'lucide-react';
+import { Activity, BookMarked, ChevronDown, Moon, Sun, X } from 'lucide-react';
 import { INSTRUMENTS, type InstrumentId, type InstrumentSpec } from '../../data/curriculum';
 
 export type ThemeMode = 'light' | 'dark';
@@ -8,10 +8,12 @@ interface AppShellProps {
   currentInstrument: InstrumentSpec;
   theme: ThemeMode;
   drawerOpen: boolean;
+  glossaryOpen: boolean;
   completedChallengeCount: number;
   totalChallengeCount: number;
   onToggleTheme: () => void;
   onSetDrawerOpen: (open: boolean) => void;
+  onSetGlossaryOpen: (open: boolean) => void;
   onSelectInstrument: (id: InstrumentId) => void;
   children: ReactNode;
 }
@@ -20,10 +22,12 @@ export function AppShell({
   currentInstrument,
   theme,
   drawerOpen,
+  glossaryOpen,
   completedChallengeCount,
   totalChallengeCount,
   onToggleTheme,
   onSetDrawerOpen,
+  onSetGlossaryOpen,
   onSelectInstrument,
   children,
 }: AppShellProps) {
@@ -68,6 +72,18 @@ export function AppShell({
           <div className="progress-pill mono-num" title="已觸發的微實驗觀察">
             實驗探索 {completedChallengeCount} / {totalChallengeCount}
           </div>
+
+          <button
+            type="button"
+            className="glossary-top-btn"
+            aria-expanded={glossaryOpen}
+            aria-label="開啟名詞速查表"
+            title="開啟 22 詞名詞速查字典"
+            onClick={() => onSetGlossaryOpen(true)}
+          >
+            <BookMarked size={15} />
+            <span>名詞表</span>
+          </button>
 
           <button
             type="button"

@@ -5,6 +5,7 @@ import { AppShell, type ThemeMode } from './components/layout/AppShell';
 import { BasicsWarmupInstrument } from './components/instruments/BasicsWarmupInstrument';
 import { PrefillDecodeInstrument } from './components/instruments/PrefillDecodeInstrument';
 import { RooflineInstrument } from './components/instruments/RooflineInstrument';
+import { GlossaryDrawer } from './components/panels/GlossaryDrawer';
 import { Phase2Preview } from './components/panels/Phase2Preview';
 
 const THEME_STORAGE_KEY = 'ai_inf_101_theme_v1';
@@ -47,6 +48,7 @@ export function App() {
   });
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [completedIds, setCompletedIds] = useState<Record<string, boolean>>(() =>
     loadRecord(PROGRESS_STORAGE_KEY),
   );
@@ -110,49 +112,54 @@ export function App() {
   const completedCount = Object.values(completedIds).filter(Boolean).length;
 
   return (
-    <AppShell
-      currentInstrument={currentInstrument}
-      theme={theme}
-      drawerOpen={drawerOpen}
-      completedChallengeCount={completedCount}
-      totalChallengeCount={TOTAL_PHASE1_CHALLENGES}
-      onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
-      onSetDrawerOpen={setDrawerOpen}
-      onSelectInstrument={handleSelectInstrument}
-    >
-      {currentInstrument.id === 'basics-warmup' && (
-        <BasicsWarmupInstrument
-          onFinishToPrefill={() => {
-            handleCompleteGuided('basics-warmup');
-            handleSelectInstrument('prefill-decode');
-          }}
-        />
-      )}
-      {currentInstrument.id === 'prefill-decode' && (
-        <PrefillDecodeInstrument
-          instrument={currentInstrument}
-          completedIds={completedIds}
-          guidedCompleted={Boolean(guidedDone['prefill-decode'])}
-          onCompleteGuided={() => handleCompleteGuided('prefill-decode')}
-          onMarkCompleted={handleMarkCompleted}
-        />
-      )}
-      {currentInstrument.id === 'roofline' && (
-        <RooflineInstrument
-          instrument={currentInstrument}
-          completedIds={completedIds}
-          guidedCompleted={Boolean(guidedDone['roofline'])}
-          onCompleteGuided={() => handleCompleteGuided('roofline')}
-          onMarkCompleted={handleMarkCompleted}
-        />
-      )}
-      {currentInstrument.status === 'phase2' && (
-        <Phase2Preview
-          instrument={currentInstrument}
-          onJumpReady={handleSelectInstrument}
-        />
-      )}
-    </AppShell>
+    <>
+      <AppShell
+        currentInstrument={currentInstrument}
+        theme={theme}
+        drawerOpen={drawerOpen}
+        glossaryOpen={glossaryOpen}
+        completedChallengeCount={completedCount}
+        totalChallengeCount={TOTAL_PHASE1_CHALLENGES}
+        onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+        onSetDrawerOpen={setDrawerOpen}
+        onSetGlossaryOpen={setGlossaryOpen}
+        onSelectInstrument={handleSelectInstrument}
+      >
+        {currentInstrument.id === 'basics-warmup' && (
+          <BasicsWarmupInstrument
+            onFinishToPrefill={() => {
+              handleCompleteGuided('basics-warmup');
+              handleSelectInstrument('prefill-decode');
+            }}
+          />
+        )}
+        {currentInstrument.id === 'prefill-decode' && (
+          <PrefillDecodeInstrument
+            instrument={currentInstrument}
+            completedIds={completedIds}
+            guidedCompleted={Boolean(guidedDone['prefill-decode'])}
+            onCompleteGuided={() => handleCompleteGuided('prefill-decode')}
+            onMarkCompleted={handleMarkCompleted}
+          />
+        )}
+        {currentInstrument.id === 'roofline' && (
+          <RooflineInstrument
+            instrument={currentInstrument}
+            completedIds={completedIds}
+            guidedCompleted={Boolean(guidedDone['roofline'])}
+            onCompleteGuided={() => handleCompleteGuided('roofline')}
+            onMarkCompleted={handleMarkCompleted}
+          />
+        )}
+        {currentInstrument.status === 'phase2' && (
+          <Phase2Preview
+            instrument={currentInstrument}
+            onJumpReady={handleSelectInstrument}
+          />
+        )}
+      </AppShell>
+      <GlossaryDrawer open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />
+    </>
   );
 }
 

@@ -253,3 +253,43 @@ export function comparePrefillDecodeCalibration(
     diagnosisText,
   };
 }
+
+const PREFILL_VISUAL_SPLIT = 0.35;
+
+/**
+ * Two-zone visual pacing helper: dedicates 35% of playback progress to [0, ttftMs]
+ * so Queue + Prefill stay clearly observable even when Decode dominates total latency.
+ */
+export function visualProgressToElapsedMs(
+  progress: number,
+  ttftMs: number,
+  totalLatencyMs: number,
+): number {
+  const p = Math.max(0, Math.min(1, progress));
+  if (totalLatencyMs <= 0) return 0;
+  if (totalLatencyMs <= ttftMs || ttftMs <= 0) {
+    return p * totalLatencyMs;
+  }
+  if (p <= PREFILL_VISUAL_SPLIT) {
+    return (p / PREFILL_VISUAL_SPLIT) * ttftMs;
+  }
+  const decodeSpan = totalLatencyMs - ttftMs;
+  return ttftMs + ((p - PREFILL_VISUAL_SPLIT) / (1 - PREFILL_VISUAL_SPLIT)) * decodeSpan;
+}
+
+export function elapsedMsToVisualProgress(
+  elapsedMs: number,
+  ttftMs: number,
+  totalLatencyMs: number,
+): number {
+  if (totalLatencyMs <= 0) return 0;
+  const t = Math.max(0, Math.min(totalLatencyMs, elapsedMs));
+  if (totalLatencyMs <= ttftMs || ttftMs <= 0) {
+    return t / totalLatencyMs;
+  }
+  if (t <= ttftMs) {
+    return (t / ttftMs) * PREFILL_VISUAL_SPLIT;
+  }
+  const decodeSpan = totalLatencyMs - ttftMs;
+  return PREFILL_VISUAL_SPLIT + ((t - ttftMs) / decodeSpan) * (1 - PREFILL_VISUAL_SPLIT);
+}

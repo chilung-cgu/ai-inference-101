@@ -21,14 +21,21 @@ interface GuidedReadingPaneProps {
 function renderTextWithGlossary(text: string): ReactNode {
   const tokens: Array<{ match: string; id: Parameters<typeof GlossaryTerm>[0]['id'] }> = [
     { match: 'KV Cache', id: 'kv-cache' },
+    { match: 'Continuous Batching', id: 'continuous-batching' },
     { match: 'Tensor Core', id: 'tensor-core' },
     { match: 'Arithmetic Intensity', id: 'ai' },
     { match: '算術強度', id: 'ai' },
     { match: 'Ridge Point', id: 'ridge' },
+    { match: 'Prefill', id: 'prefill' },
+    { match: 'Decode', id: 'decode' },
+    { match: 'TFLOPS', id: 'flops' },
+    { match: 'Batch', id: 'batch-size' },
     { match: 'HBM', id: 'vram' },
     { match: 'VRAM', id: 'vram' },
     { match: 'TTFT', id: 'ttft' },
     { match: 'TPOT', id: 'tpot' },
+    { match: 'OOM', id: 'oom' },
+    { match: 'GQA', id: 'gqa' },
     { match: '量化', id: 'quantization' },
     { match: 'token', id: 'token' },
   ];

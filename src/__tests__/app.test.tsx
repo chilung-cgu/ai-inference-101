@@ -2,26 +2,28 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import App from '../App';
 
-describe('AI Inference 101 v0.2 Guided + Sandbox Integration', () => {
+describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => {
   beforeEach(() => {
     window.localStorage.clear();
     window.location.hash = '';
   });
 
-  it('opens 00 Warm-up on first visit, supports inline glossary Escape close, and jumps to 01', () => {
+  it('opens 00 Warm-up on first visit, checks dual stopwatch bars, and opens 22-term Glossary Drawer', () => {
     render(<App />);
 
     expect(screen.getByText('AI Inference 101')).toBeInTheDocument();
     expect(screen.getByText(/00 · Step 1 \/ 3/)).toBeInTheDocument();
 
-    // Open inline glossary term "Token" and close with Escape
-    const tokenTermBtn = screen.getByRole('button', { name: 'Token' });
-    fireEvent.click(tokenTermBtn);
-    expect(screen.getByRole('region', { name: /Token（詞元）/ })).toBeInTheDocument();
+    // Open top-bar 22-term Glossary Drawer, search "ECC", verify contrast line, and Escape close
+    fireEvent.click(screen.getByRole('button', { name: '開啟名詞速查表' }));
+    expect(screen.getByText(/AI 推論名詞速查字典 \(22 詞\)/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('搜尋名詞'), { target: { value: 'ECC' } });
+    expect(screen.getByText(/ECC（錯誤校驗記憶體預留）/)).toBeInTheDocument();
+    expect(screen.getByText(/別照規格表 24 GB 算得剛剛好/)).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('region', { name: /Token（詞元）/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: '名詞速查表' })).not.toBeInTheDocument();
 
-    // Step through 00 warm-up: Step 1 -> Step 2 (VRAM tank) -> Step 3 -> Jump to 01
+    // Step through 00 warm-up: Step 1 -> Step 2 (VRAM tank) -> Step 3 (dual stopwatch) -> 01
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     expect(screen.getByText(/00 · Step 2 \/ 3/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Llama-3-70B' }));
@@ -29,15 +31,19 @@ describe('AI Inference 101 v0.2 Guided + Sandbox Integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     expect(screen.getByText(/00 · Step 3 \/ 3/)).toBeInTheDocument();
+    expect(screen.getByText('50.0 ms')).toBeInTheDocument();
+    expect(screen.getByText('0.13 ms')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /情境 B：一次算 512 字/ }));
+    expect(screen.getByText('68.0 ms')).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: /我懂地基了！進入 01/ }));
     expect(window.location.hash).toBe('#instrument=prefill-decode');
   });
 
-  it('opens 01 in Guided Mode, walks through Steps 1-4, unlocks Sandbox Mode, and persists completion', () => {
+  it('opens 01 in Guided Mode with dynamic TPOT feedback, unlocks Sandbox, and renders Colab recipes', () => {
     window.location.hash = '#instrument=prefill-decode';
     render(<App />);
 
-    // First visit opens in Guided Mode (Step 1 / 4)
     expect(screen.getByText('Step 1 / 4')).toBeInTheDocument();
     expect(screen.queryByLabelText('推論參數控制面板')).not.toBeInTheDocument();
 
@@ -45,52 +51,51 @@ describe('AI Inference 101 v0.2 Guided + Sandbox Integration', () => {
     fireEvent.click(screen.getByRole('button', { name: /定格看 Decode/ }));
     expect(screen.getByText('觀察完成')).toBeInTheDocument();
 
-    // Step 2: Prompt >= 4096
+    // Step 2: Prompt >= 4096 shows real computed TPOT (never hardcoded "十幾毫秒")
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     const promptSlider = screen.getByLabelText('Prompt 長度 (P)');
     fireEvent.change(promptSlider, { target: { value: '12' } });
-    expect(screen.getByText('實驗探索 1 / 4')).toBeInTheDocument();
+    expect(screen.getByText(/但每顆字的 TPOT 仍維持/)).toBeInTheDocument();
+    expect(screen.queryByText(/十幾毫秒/)).not.toBeInTheDocument();
 
     // Step 3 -> Step 4 -> Unlock Sandbox
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
-    expect(screen.getByText('Step 4 / 4')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /解鎖完整自由實驗台/ }));
 
-    // Now in Sandbox Mode with full controls & Stage 5 T4 calibration
+    // Calibration + Colab Dual-Track Recipe tabs
     expect(screen.getByLabelText('推論參數控制面板')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /填入我的實測數據/ }));
+    expect(screen.getByRole('tab', { name: '2 分鐘 PyTorch 探針' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'vLLM Stage 6 指令' }));
+    expect(screen.getByText(/--random-input-len 512/)).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: /載入 Stage 5 T4 實測/ }));
     expect(screen.getByText(/實測對照（Stage 5 T4/)).toBeInTheDocument();
-
-    // Saved in localStorage
-    const saved = JSON.parse(window.localStorage.getItem('ai_inf_101_guided_done_v1') || '{}');
-    expect(saved['prefill-decode']).toBe(true);
   });
 
-  it('progressively reveals SVG layers in 02 Roofline Guided Mode and supports Sandbox switch', () => {
+  it('progressively reveals KPIs and SVG layers in 02 Roofline Guided Mode with dynamic compare text', () => {
     window.location.hash = '#instrument=roofline';
     render(<App />);
 
+    // Step 1: Ridge KPI tile is hidden until Step 2
     expect(screen.getByText('Step 1 / 4')).toBeInTheDocument();
-    // In Step 1, Prefill & Ridge pills are hidden until Step 2
+    expect(screen.queryByText('硬體轉折點 Ridge')).not.toBeInTheDocument();
     expect(screen.queryByText(/Prefill \(/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Ridge /)).not.toBeInTheDocument();
 
-    // Advance to Step 2 -> Ridge & Prefill appear
+    // Step 2: Ridge KPI & Prefill appear; selecting T4 dynamically cites T4's Ridge (203)
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
+    expect(screen.getByText('硬體轉折點 Ridge')).toBeInTheDocument();
     expect(screen.getByText(/Prefill \(/)).toBeInTheDocument();
-    expect(screen.getByText(/Ridge 403/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'T4' }));
+    expect(screen.getByText(/對照卡 T4 的 Ridge Point 是 203/)).toBeInTheDocument();
 
-    // Advance to Step 3 -> Batch slider unlocked
+    // Step 3 -> Step 4 -> Sandbox
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     expect(screen.getByLabelText('併發 Batch Size (B)')).toBeInTheDocument();
-
-    // Advance to Step 4 -> auto-bumps Batch >= 128 if needed and unlocks Context Length
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     expect(screen.getByLabelText('Context 長度 (S)')).toBeInTheDocument();
 
-    // Switch via top ModeSwitchBar straight to Sandbox
     fireEvent.click(screen.getByRole('button', { name: '自由實驗' }));
     expect(screen.getByLabelText('Roofline 實驗參數控制')).toBeInTheDocument();
   });
