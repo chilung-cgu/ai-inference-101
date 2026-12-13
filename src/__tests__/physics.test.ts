@@ -344,8 +344,10 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
     });
 
     expect(stat.bubbleWastePct).toBeGreaterThan(cont.bubbleWastePct);
-    expect(cont.p99ItlMs).toBeGreaterThan(150);
-    expect(chunked.p99ItlMs).toBeLessThan(cont.p99ItlMs * 0.45);
+    expect(cont.truncated).toBe(false);
+    expect(chunked.truncated).toBe(false);
+    expect(cont.p99ItlMs!).toBeGreaterThan(150);
+    expect(chunked.p99ItlMs!).toBeLessThan(cont.p99ItlMs! * 0.45);
 
     // Shared arrival workload invariant across all 3 modes: exact same requests & tokens
     expect(stat.totalRequests).toBe(8);
@@ -367,9 +369,45 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
       longDecodeSteps: 22,
       speculativeEnabled: true,
     });
+    expect(spec.truncated).toBe(false);
     expect(spec.totalDecodeTokens).toBe(chunked.totalDecodeTokens);
-    expect(spec.throughputTokPerSec).toBeGreaterThan(chunked.throughputTokPerSec * 1.25);
-    expect(spec.throughputTokPerSec).toBeLessThan(chunked.throughputTokPerSec * 2.1);
+    expect(spec.throughputTokPerSec!).toBeGreaterThan(chunked.throughputTokPerSec! * 1.25);
+    expect(spec.throughputTokPerSec!).toBeLessThan(chunked.throughputTokPerSec! * 2.1);
+
+    // Boundary regression test: 4 slots, 8192-tok prompt, 128-tok chunk, spec OFF -> all 3 finish 8 reqs / 78 tokens cleanly
+    for (const mode of ['static', 'continuous', 'chunked-prefill'] as const) {
+      const boundary = simulateBatchingScheduler({
+        mode,
+        maxBatchSize: 4,
+        longPrefillTokens: 8192,
+        prefillChunkSize: 128,
+        shortDecodeSteps: 8,
+        longDecodeSteps: 22,
+        speculativeEnabled: false,
+      });
+      expect(boundary.truncated).toBe(false);
+      expect(boundary.completedRequests).toBe(8);
+      expect(boundary.totalDecodeTokens).toBe(78);
+      expect(boundary.throughputTokPerSec).not.toBeNull();
+      expect(boundary.p99ItlMs).not.toBeNull();
+    }
+
+    // Truncated guard test: if iteration safety limit hits, return truncated=true and nulls (never partial numbers)
+    const truncatedRun = simulateBatchingScheduler({
+      mode: 'chunked-prefill',
+      maxBatchSize: 4,
+      longPrefillTokens: 8192,
+      prefillChunkSize: 128,
+      shortDecodeSteps: 8,
+      longDecodeSteps: 22,
+      speculativeEnabled: false,
+      maxIterationsOverride: 10,
+    });
+    expect(truncatedRun.truncated).toBe(true);
+    expect(truncatedRun.completedRequests).toBeLessThan(truncatedRun.totalRequests);
+    expect(truncatedRun.throughputTokPerSec).toBeNull();
+    expect(truncatedRun.avgItlMs).toBeNull();
+    expect(truncatedRun.p99ItlMs).toBeNull();
   });
 
   it('06 queueingGoodput exhibits SLO Goodput collapse, Coordinated Omission gap, and unstable overload state', () => {

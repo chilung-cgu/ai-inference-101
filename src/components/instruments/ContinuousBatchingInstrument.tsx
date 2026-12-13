@@ -83,6 +83,11 @@ export function ContinuousBatchingInstrument({
     const step2Done = schedMode === 'chunked-prefill' && chunkSize <= 512;
     const step3Done = speculativeEnabled;
 
+    const throughputText =
+      sim.throughputTokPerSec !== null ? `${sim.throughputTokPerSec.toFixed(0)} tok/s` : '未完成';
+    const p99Text = sim.p99ItlMs !== null ? `${sim.p99ItlMs.toFixed(0)} ms` : '未完成';
+    const avgItlText = sim.avgItlMs !== null ? `${sim.avgItlMs.toFixed(1)} ms` : '未完成';
+
     return [
       {
         title: '步驟 1／4：Static Batching 的痛 — 短客人陪最慢長文乾等空轉',
@@ -94,7 +99,7 @@ export function ContinuousBatchingInstrument({
         ),
         actionPrompt: '調整並發槽位數或觀察 Static Batching 右半部滿滿的灰色 Bubble 浪費佔比。',
         actionDone: step0Done,
-        liveFeedback: `目前 Static Batching（${maxBatchSize} slots）下，排程空泡浪費高達 ${sim.bubbleWastePct.toFixed(0)}%，GPU 有效忙碌率僅 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，整體吞吐 ${sim.throughputTokPerSec.toFixed(0)} tok/s。`,
+        liveFeedback: `目前 Static Batching（${maxBatchSize} slots）下，排程空泡浪費高達 ${sim.bubbleWastePct.toFixed(0)}%，GPU 有效忙碌率僅 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，整體吞吐 ${throughputText}。`,
         control: (
           <div className="guided-controls-stack">
             <SegmentedControl
@@ -130,7 +135,7 @@ export function ContinuousBatchingInstrument({
         ),
         actionPrompt: '切換到「Continuous (未切塊)」觀察 Wave 2 長 Prompt 進場時的紅色 HoL 卡頓尖刺！',
         actionDone: step1Done,
-        liveFeedback: `目前空泡已降至 ${sim.bubbleWastePct.toFixed(0)}%、有效利用率 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，但未切塊長 Prefill 造成了 ${sim.holBlockingSpikeMs.toFixed(0)} ms 的單步停頓，把 P99 ITL 拉高到 ${sim.p99ItlMs.toFixed(0)} ms！`,
+        liveFeedback: `目前空泡已降至 ${sim.bubbleWastePct.toFixed(0)}%、有效利用率 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，但未切塊長 Prefill 造成了 ${sim.holBlockingSpikeMs.toFixed(0)} ms 的單步停頓，把 P99 ITL 拉高到 ${p99Text}！`,
         control: (
           <div className="guided-controls-stack">
             <SegmentedControl
@@ -163,7 +168,7 @@ export function ContinuousBatchingInstrument({
         ),
         actionPrompt: '切到「Chunked Prefill」並把 Chunk 設為 <= 512，觀察 P99 ITL 銳減！',
         actionDone: step2Done,
-        liveFeedback: `切換 Chunk=${chunkSize} 後，最大單步延遲被鎖在 ${sim.holBlockingSpikeMs.toFixed(0)} ms，P99 ITL 直接壓低到 ${sim.p99ItlMs.toFixed(0)} ms（平均 ITL ${sim.avgItlMs.toFixed(0)} ms）！`,
+        liveFeedback: `切換 Chunk=${chunkSize} 後，最大單步延遲被鎖在 ${sim.holBlockingSpikeMs.toFixed(0)} ms，P99 ITL 直接壓低到 ${p99Text}（平均 ITL ${avgItlText}）！`,
         control: (
           <div className="guided-controls-stack">
             <SegmentedControl
@@ -195,7 +200,7 @@ export function ContinuousBatchingInstrument({
         ),
         actionPrompt: '開啟「Speculative 解碼」觀察平均等效 ITL 與總吞吐的躍升。',
         actionDone: step3Done,
-        liveFeedback: `目前平均等效 ITL = ${sim.avgItlMs.toFixed(1)} ms、總輸出吞吐 ${sim.throughputTokPerSec.toFixed(0)} tok/s，完成 ${sim.completedRequests} 筆請求！`,
+        liveFeedback: `目前平均等效 ITL = ${avgItlText}、總輸出吞吐 ${throughputText}，完成 ${sim.completedRequests} / ${sim.totalRequests} 筆請求！`,
         control: (
           <SegmentedControl
             label="Speculative Decoding 開關"
@@ -228,7 +233,10 @@ export function ContinuousBatchingInstrument({
             guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
           />
           <span className="mono-num" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-            Slot 0–{sim.visibleSlots - 1} · P99 ITL {sim.p99ItlMs.toFixed(0)} ms
+            Slot 0–{sim.visibleSlots - 1} ·{' '}
+            {sim.truncated
+              ? '未完成（超過模擬步數上限）'
+              : `P99 ITL ${sim.p99ItlMs !== null ? `${sim.p99ItlMs.toFixed(0)} ms` : '未完成'}`}
           </span>
         </div>
 
@@ -239,8 +247,16 @@ export function ContinuousBatchingInstrument({
                 <CalendarClock size={14} />
                 05 · GPU 排程步進甘特圖（Slot 0–{sim.visibleSlots - 1}）
               </span>
-              <span className={`status-badge ${sim.p99ItlMs > 80 ? 'alert' : 'balanced'} mono-num`}>
-                P99 ITL：{sim.p99ItlMs.toFixed(0)} ms
+              <span
+                className={`status-badge ${
+                  sim.truncated || (sim.p99ItlMs !== null && sim.p99ItlMs > 80)
+                    ? 'alert'
+                    : 'balanced'
+                } mono-num`}
+              >
+                {sim.truncated
+                  ? `未完成（${sim.completedRequests}/${sim.totalRequests} 筆）`
+                  : `P99 ITL：${sim.p99ItlMs !== null ? `${sim.p99ItlMs.toFixed(0)} ms` : '未完成'}`}
               </span>
             </div>
 
@@ -281,21 +297,29 @@ export function ContinuousBatchingInstrument({
             <div className={`kpi-strip${kpiColClass}`}>
               <div className="kpi-tile">
                 <span className="kpi-label">總有效輸出吞吐</span>
-                <span className="kpi-value mono-num">
-                  {sim.throughputTokPerSec.toFixed(0)} tok/s
+                <span className={`kpi-value mono-num ${sim.truncated ? 'text-danger' : ''}`}>
+                  {sim.throughputTokPerSec !== null
+                    ? `${sim.throughputTokPerSec.toFixed(0)} tok/s`
+                    : '未完成'}
                 </span>
-                <span className="kpi-sub mono-num">完成 {sim.completedRequests} 筆請求</span>
+                <span className="kpi-sub mono-num">
+                  完成 {sim.completedRequests} / {sim.totalRequests} 筆請求
+                </span>
               </div>
               <div className="kpi-tile">
                 <span className="kpi-label">P99 Decode 卡頓 (ITL)</span>
                 <span
                   className={`kpi-value mono-num ${
-                    sim.p99ItlMs > 80 ? 'text-danger' : 'text-ok'
+                    sim.truncated || (sim.p99ItlMs !== null && sim.p99ItlMs > 80)
+                      ? 'text-danger'
+                      : 'text-ok'
                   }`}
                 >
-                  {sim.p99ItlMs.toFixed(0)} ms
+                  {sim.p99ItlMs !== null ? `${sim.p99ItlMs.toFixed(0)} ms` : '未完成'}
                 </span>
-                <span className="kpi-sub mono-num">平均等效 {sim.avgItlMs.toFixed(1)} ms</span>
+                <span className="kpi-sub mono-num">
+                  平均等效 {sim.avgItlMs !== null ? `${sim.avgItlMs.toFixed(1)} ms` : '未完成'}
+                </span>
               </div>
               {showUtilKpi && (
                 <div className="kpi-tile">

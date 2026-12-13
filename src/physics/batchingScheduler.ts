@@ -8,6 +8,7 @@ export interface BatchingSchedulerInput {
   shortDecodeSteps: number;
   longDecodeSteps: number;
   speculativeEnabled: boolean;
+  maxIterationsOverride?: number;
 }
 
 export type SlotPhase = 'prefill' | 'decode' | 'bubble' | 'idle';
@@ -29,9 +30,10 @@ export interface BatchingSchedulerResult {
   totalTimeMs: number;
   totalRequests: number;
   totalDecodeTokens: number;
-  throughputTokPerSec: number;
-  avgItlMs: number;
-  p99ItlMs: number;
+  truncated: boolean;
+  throughputTokPerSec: number | null;
+  avgItlMs: number | null;
+  p99ItlMs: number | null;
   holBlockingSpikeMs: number;
   gpuComputeUtilizationPct: number;
   bubbleWastePct: number;
@@ -205,7 +207,16 @@ export function simulateBatchingScheduler(
     const slots: Array<ReqRuntimeState | null> = Array.from({ length: slotsCount }, () => null);
     let nextQueueIdx = 0;
     let iter = 0;
-    const maxIters = 80;
+    const totalPromptWork = workload.reduce((sum, r) => sum + r.promptTokens, 0);
+    const totalDecodeWork = workload.reduce((sum, r) => sum + r.decodeTokens, 0);
+    const computedMaxIters = Math.max(
+      200,
+      Math.ceil(totalPromptWork / chunkSize) + totalDecodeWork + slotsCount * 4 + 32,
+    );
+    const maxIters =
+      input.maxIterationsOverride !== undefined
+        ? Math.max(1, Math.round(input.maxIterationsOverride))
+        : computedMaxIters;
 
     while (states.some((r) => !r.finished) && iter < maxIters) {
       // Admit arrived waiting requests into free slots ONLY (never overwrite an active slot)
@@ -330,15 +341,16 @@ export function simulateBatchingScheduler(
   }
 
   const completedRequests = states.filter((r) => r.finished).length;
+  const truncated = completedRequests < workload.length;
   const sortedItl = [...decodeItlSamples].sort((a, b) => a - b);
-  const avgItlMs =
+  const rawAvgItlMs =
     sortedItl.length > 0
       ? sortedItl.reduce((acc, v) => acc + v, 0) / sortedItl.length
       : effectiveDecodeMs;
-  const p99ItlMs = percentile(sortedItl, 99);
+  const rawP99ItlMs = percentile(sortedItl, 99);
 
   const totalTimeMs = nowMs;
-  const throughputTokPerSec =
+  const rawThroughputTokPerSec =
     totalTimeMs > 0 ? totalDecodeTokens / (totalTimeMs / 1000) : 0;
   const gpuComputeUtilizationPct =
     totalSlotCycles > 0 ? (activeSlotCycles / totalSlotCycles) * 100 : 0;
@@ -352,9 +364,10 @@ export function simulateBatchingScheduler(
     totalTimeMs,
     totalRequests: workload.length,
     totalDecodeTokens,
-    throughputTokPerSec,
-    avgItlMs,
-    p99ItlMs,
+    truncated,
+    throughputTokPerSec: truncated ? null : rawThroughputTokPerSec,
+    avgItlMs: truncated ? null : rawAvgItlMs,
+    p99ItlMs: truncated ? null : rawP99ItlMs,
     holBlockingSpikeMs,
     gpuComputeUtilizationPct,
     bubbleWastePct,
