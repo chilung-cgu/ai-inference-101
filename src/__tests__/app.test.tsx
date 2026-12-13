@@ -14,12 +14,12 @@ describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => 
     expect(screen.getByText('AI Inference 101')).toBeInTheDocument();
     expect(screen.getByText(/00 · Step 1 \/ 3/)).toBeInTheDocument();
 
-    // Open top-bar 22-term Glossary Drawer, search "ECC", verify contrast line, and Escape close
+    // Open top-bar 24-term Glossary Drawer, search "L2 Cache", verify 48 MB & Escape close
     fireEvent.click(screen.getByRole('button', { name: '開啟名詞速查表' }));
-    expect(screen.getByText(/AI 推論名詞速查字典 \(22 詞\)/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('搜尋名詞'), { target: { value: 'ECC' } });
-    expect(screen.getByText(/ECC（錯誤校驗記憶體預留）/)).toBeInTheDocument();
-    expect(screen.getByText(/別照規格表 24 GB 算得剛剛好/)).toBeInTheDocument();
+    expect(screen.getByText(/AI 推論名詞速查字典 \(24 詞\)/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('搜尋名詞'), { target: { value: 'L2 Cache' } });
+    expect(screen.getByText(/L2 Cache（GPU 晶片內快取）/)).toBeInTheDocument();
+    expect(screen.getByText(/32 MiB/)).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: '名詞速查表' })).not.toBeInTheDocument();
 
@@ -98,5 +98,17 @@ describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => 
 
     fireEvent.click(screen.getByRole('button', { name: '自由實驗' }));
     expect(screen.getByLabelText('Roofline 實驗參數控制')).toBeInTheDocument();
+
+    // Open Calibration drawer -> load L4 measured hardware roofline overlay (225.2 GB/s)
+    fireEvent.click(screen.getByRole('button', { name: /填入我的實測數據/ }));
+    expect(screen.getByText(/num_layers = 16/)).toBeInTheDocument();
+    expect(screen.queryByText(/模擬 tok\/s/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /載入 L4 實測範例/ }));
+    expect(screen.getByText(/實機屋頂 296/)).toBeInTheDocument();
+    expect(screen.getByText(/規格 75\.1%/)).toBeInTheDocument();
+
+    // Switch to vLLM point calibration mode
+    fireEvent.click(screen.getByRole('button', { name: 'vLLM 真模型點 (tok/s)' }));
+    expect(screen.getByRole('button', { name: /載入 Stage 5 T4 C=4 實測/ })).toBeInTheDocument();
   });
 });

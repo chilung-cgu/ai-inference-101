@@ -14,6 +14,7 @@ import {
 } from '../physics/prefillDecode';
 import {
   batchSizeFromTargetAI,
+  evaluateMeasuredHardwareRoof,
   evaluateRooflineCalibration,
   simulateRoofline,
 } from '../physics/roofline';
@@ -198,5 +199,25 @@ describe('Roofline Simulator', () => {
     expect(evalRes.achievedTflops).toBeGreaterThan(0);
     expect(evalRes.fitsUnderCeiling).toBe(true);
     expect(evalRes.efficiencyPct).toBeLessThan(100);
+  });
+
+  it('evaluates real L4 measured hardware roofline (225.2 GB/s, 66.58 TFLOPS) and flags L2 overshoot', () => {
+    const l4Sim = simulateRoofline({
+      gpuId: 'l4',
+      compareGpuId: null,
+      modelId: 'llama3-8b',
+      precisionId: 'bf16',
+      batchSize: 1,
+      contextLen: 1024,
+      promptLen: 512,
+    });
+    const hw = evaluateMeasuredHardwareRoof(l4Sim.primaryCurve, 225.2, 66.58);
+    expect(hw.bwEfficiencyPct).toBeCloseTo(75.07, 1);
+    expect(hw.computeEfficiencyPct).toBeCloseTo(55.02, 1);
+    expect(hw.measuredRidgePoint).toBeCloseTo(295.65, 1);
+    expect(hw.diagnosisText).toContain('75.1%');
+
+    const l2Overshoot = evaluateMeasuredHardwareRoof(l4Sim.primaryCurve, 780, 120);
+    expect(l2Overshoot.diagnosisText).toContain('L2 Cache');
   });
 });

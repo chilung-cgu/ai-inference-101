@@ -37,7 +37,7 @@ export const GPU_PRESETS: readonly GpuSpec[] = [
     bf16Tflops: 121,
     fp8Tflops: 242,
     tag: 'Colab 實戰主卡',
-    note: '開啟 ECC 後可用約 22.5 GiB；GDDR6 頻寬 300 GB/s，支援原生 FP8。',
+    note: '開啟 ECC 後 nvidia-smi 約 22.5 GiB、PyTorch 可見約 22.0 GiB；GDDR6 規格 300 GB/s（實測有效約 225 GB/s），支援原生 FP8。',
   },
   {
     id: 't4',

@@ -78,7 +78,7 @@ export function AppShell({
             className="glossary-top-btn"
             aria-expanded={glossaryOpen}
             aria-label="開啟名詞速查表"
-            title="開啟 22 詞名詞速查字典"
+            title="開啟名詞速查字典"
             onClick={() => onSetGlossaryOpen(true)}
           >
             <BookMarked size={15} />

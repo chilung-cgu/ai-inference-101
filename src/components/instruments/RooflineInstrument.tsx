@@ -12,6 +12,7 @@ import { MODEL_PRESETS, getModelSpec, type ModelId } from '../../physics/models'
 import {
   attainableRooflineTflops,
   batchSizeFromTargetAI,
+  evaluateMeasuredHardwareRoof,
   evaluateRooflineCalibration,
   simulateRoofline,
 } from '../../physics/roofline';
@@ -31,10 +32,16 @@ import { ColabRecipeBox } from '../panels/ColabRecipeBox';
 import { GuidedReadingPane } from '../panels/GuidedReadingPane';
 import { GuidedStoryCard } from '../panels/GuidedStoryCard';
 
-const RF_CAL_STORAGE_KEY = 'ai_inf_101_rf_cal_v1';
+const RF_CAL_STORAGE_KEY = 'ai_inf_101_rf_cal_v2';
+
+type RfCalMode = 'hw-roof' | 'vllm-point';
 
 interface StoredRfCal {
   enabled: boolean;
+  calMode: RfCalMode;
+  measuredBwGBs: number;
+  measuredPeakTflops: number;
+  hwLabel: string;
   tokPerSec: number;
   batchSize: number;
   label: string;
@@ -42,6 +49,10 @@ interface StoredRfCal {
 
 const DEFAULT_RF_CAL: StoredRfCal = {
   enabled: false,
+  calMode: 'hw-roof',
+  measuredBwGBs: 225.2,
+  measuredPeakTflops: 66.6,
+  hwLabel: '實測 L4 (PyTorch 探針)',
   tokPerSec: 861.15,
   batchSize: 4,
   label: 'Stage 5 T4 C=4',
@@ -54,6 +65,16 @@ function loadStoredRfCal(): StoredRfCal {
     const parsed = JSON.parse(raw) as Partial<StoredRfCal>;
     return {
       enabled: Boolean(parsed.enabled),
+      calMode: parsed.calMode === 'vllm-point' ? 'vllm-point' : 'hw-roof',
+      measuredBwGBs:
+        typeof parsed.measuredBwGBs === 'number' && parsed.measuredBwGBs > 0
+          ? parsed.measuredBwGBs
+          : DEFAULT_RF_CAL.measuredBwGBs,
+      measuredPeakTflops:
+        typeof parsed.measuredPeakTflops === 'number' && parsed.measuredPeakTflops > 0
+          ? parsed.measuredPeakTflops
+          : DEFAULT_RF_CAL.measuredPeakTflops,
+      hwLabel: typeof parsed.hwLabel === 'string' && parsed.hwLabel ? parsed.hwLabel : DEFAULT_RF_CAL.hwLabel,
       tokPerSec: typeof parsed.tokPerSec === 'number' && parsed.tokPerSec > 0 ? parsed.tokPerSec : 861.15,
       batchSize: typeof parsed.batchSize === 'number' && parsed.batchSize >= 1 ? parsed.batchSize : 4,
       label: typeof parsed.label === 'string' && parsed.label ? parsed.label : DEFAULT_RF_CAL.label,
@@ -158,7 +179,7 @@ export function RooflineInstrument({
   }, [gpuId, batchSize, contextLen, onMarkCompleted]);
 
   const calEval = useMemo(() => {
-    if (!cal.enabled || mode !== 'sandbox') return null;
+    if (!cal.enabled || mode !== 'sandbox' || cal.calMode !== 'vllm-point') return null;
     return evaluateRooflineCalibration(
       {
         gpuId,
@@ -172,6 +193,15 @@ export function RooflineInstrument({
       cal.batchSize,
     );
   }, [cal, mode, gpuId, compareGpuId, modelId, precisionId, contextLen, promptLen]);
+
+  const hwRoofEval = useMemo(() => {
+    if (!cal.enabled || mode !== 'sandbox' || cal.calMode !== 'hw-roof') return null;
+    return evaluateMeasuredHardwareRoof(
+      sim.primaryCurve,
+      cal.measuredBwGBs,
+      cal.measuredPeakTflops,
+    );
+  }, [cal, mode, sim.primaryCurve]);
 
   // Progressive SVG Layer Flags
   const showComputeRoof = mode === 'sandbox' || guidedStep >= 1;
@@ -215,6 +245,9 @@ export function RooflineInstrument({
   const calY = calEval ? tflopsToY(calEval.achievedTflops) : 0;
   const calCeilY = calEval ? tflopsToY(calEval.ceilingTflops) : 0;
 
+  const hwRidgeX = hwRoofEval ? aiToX(hwRoofEval.measuredRidgePoint) : 0;
+  const hwRidgeY = hwRoofEval ? tflopsToY(hwRoofEval.measuredPeakTflops) : 0;
+
   const resolvedLabels = useMemo(() => {
     const boxes: LabelBoxInput[] = [
       {
@@ -254,8 +287,33 @@ export function RooflineInstrument({
         preferBelow: true,
       });
     }
+    if (hwRoofEval) {
+      boxes.push({
+        id: 'hw-roof',
+        anchorX: hwRidgeX,
+        anchorY: hwRidgeY,
+        width: 126,
+        height: 22,
+        preferBelow: true,
+      });
+    }
     return resolveLabelPositions(boxes, b);
-  }, [showRidgeAndPrefill, ridgeX, ridgeY, decodeX, decodeY, prefillX, prefillY, calEval, calX, calY, b]);
+  }, [
+    showRidgeAndPrefill,
+    ridgeX,
+    ridgeY,
+    decodeX,
+    decodeY,
+    prefillX,
+    prefillY,
+    calEval,
+    calX,
+    calY,
+    hwRoofEval,
+    hwRidgeX,
+    hwRidgeY,
+    b,
+  ]);
 
   const labelMap = Object.fromEntries(resolvedLabels.map((item) => [item.id, item]));
   const gpuSpec = getGpuSpec(gpuId);
@@ -668,6 +726,29 @@ export function RooflineInstrument({
                   </>
                 )}
 
+                {hwRoofEval && (
+                  <>
+                    <polyline
+                      fill="none"
+                      stroke="var(--accent-cal)"
+                      strokeWidth="2.5"
+                      strokeDasharray="6 4"
+                      points={buildCurvePolyline(
+                        hwRoofEval.measuredPeakTflops,
+                        hwRoofEval.measuredBwGBs,
+                      )}
+                    />
+                    <circle
+                      cx={hwRidgeX}
+                      cy={hwRidgeY}
+                      r="5"
+                      fill="var(--accent-cal)"
+                      stroke="var(--bg-surface)"
+                      strokeWidth="1.5"
+                    />
+                  </>
+                )}
+
                 {calEval && (
                   <>
                     <line
@@ -789,6 +870,32 @@ export function RooflineInstrument({
                   </g>
                 )}
 
+                {hwRoofEval && labelMap['hw-roof'] && (
+                  <g
+                    transform={`translate(${labelMap['hw-roof'].x}, ${labelMap['hw-roof'].y})`}
+                  >
+                    <rect
+                      width={labelMap['hw-roof'].width}
+                      height={labelMap['hw-roof'].height}
+                      rx="6"
+                      fill="var(--bg-surface)"
+                      stroke="var(--accent-cal)"
+                      strokeWidth="1.5"
+                    />
+                    <text
+                      x={labelMap['hw-roof'].width / 2}
+                      y={14.5}
+                      textAnchor="middle"
+                      fontSize="10.5"
+                      fontWeight="700"
+                      fill="var(--accent-cal)"
+                      className="mono-num"
+                    >
+                      實機屋頂 {hwRoofEval.measuredRidgePoint.toFixed(0)}
+                    </text>
+                  </g>
+                )}
+
                 {calEval && labelMap.cal && (
                   <g transform={`translate(${labelMap.cal.x}, ${labelMap.cal.y})`}>
                     <rect
@@ -903,6 +1010,28 @@ export function RooflineInstrument({
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {hwRoofEval && (
+              <div
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 9,
+                  background: 'var(--accent-cal-soft)',
+                  border: '1px solid rgba(124, 58, 237, 0.3)',
+                  fontSize: 12,
+                }}
+              >
+                <span className="mono-num" style={{ fontWeight: 700, color: 'var(--accent-cal)' }}>
+                  實機紫色虛線（{cal.hwLabel}）：頻寬 {hwRoofEval.measuredBwGBs.toFixed(1)} GB/s（規格{' '}
+                  {hwRoofEval.bwEfficiencyPct.toFixed(1)}%） · 算力{' '}
+                  {hwRoofEval.measuredPeakTflops.toFixed(1)} TFLOPS（規格{' '}
+                  {hwRoofEval.computeEfficiencyPct.toFixed(1)}%）
+                </span>
+                {' — '}
+                <span>{hwRoofEval.diagnosisText} </span>
+                <GlossaryTerm id="effective-roof">什麼是有效屋頂？</GlossaryTerm>
               </div>
             )}
 
@@ -1062,75 +1191,165 @@ export function RooflineInstrument({
           completedExperimentIds={completedIds}
           calibrationPanel={
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                填入實測輸出吞吐量（tokens/s）與並發數，在 Roofline 圖上畫出紫色實測菱形並算出硬體效率。
-              </div>
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn-primary-soft"
-                  onClick={() => {
-                    setGpuId('t4');
-                    setModelId('smollm2-135m');
-                    setPrecisionId('int4');
-                    setBatchSize(4);
-                    setContextLen(128);
-                    setCal({
-                      enabled: true,
-                      tokPerSec: 861.15,
-                      batchSize: 4,
-                      label: 'Stage 5 T4 C=4',
-                    });
-                  }}
-                >
-                  <Sparkles size={13} />
-                  <span>載入 Stage 5 T4 C=4 實測</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => setCal((prev) => ({ ...prev, enabled: !prev.enabled }))}
-                >
-                  {cal.enabled ? '隱藏實測菱形' : '顯示實測菱形'}
-                </button>
-              </div>
-              <div className="cal-grid">
-                <label className="cal-field">
-                  <span>實測吞吐 (tok/s)</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="1"
-                    className="cal-input mono-num"
-                    value={cal.tokPerSec}
-                    onChange={(e) =>
-                      setCal((prev) => ({
-                        ...prev,
-                        enabled: true,
-                        tokPerSec: Math.max(1, Number(e.target.value) || 1),
-                      }))
-                    }
-                  />
-                </label>
-                <label className="cal-field">
-                  <span>實測 Batch Size</span>
-                  <input
-                    type="number"
-                    step="1"
-                    min="1"
-                    max="1024"
-                    className="cal-input mono-num"
-                    value={cal.batchSize}
-                    onChange={(e) =>
-                      setCal((prev) => ({
-                        ...prev,
-                        enabled: true,
-                        batchSize: Math.max(1, Math.min(1024, Number(e.target.value) || 1)),
-                      }))
-                    }
-                  />
-                </label>
-              </div>
+              <SegmentedControl
+                label="選擇實測對照類型"
+                value={cal.calMode}
+                options={[
+                  { value: 'hw-roof', label: '實機有效屋頂 (PyTorch)' },
+                  { value: 'vllm-point', label: 'vLLM 真模型點 (tok/s)' },
+                ]}
+                onChange={(next) => setCal((prev) => ({ ...prev, calMode: next }))}
+              />
+
+              {cal.calMode === 'hw-roof' ? (
+                <>
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    填入 PyTorch 探針量出的顯存有效頻寬與算力屋頂，在圖上疊出你的紫色「實機有效屋頂線」。
+                  </div>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn-primary-soft"
+                      onClick={() => {
+                        setGpuId('l4');
+                        setPrecisionId('bf16');
+                        setCal((prev) => ({
+                          ...prev,
+                          enabled: true,
+                          calMode: 'hw-roof',
+                          measuredBwGBs: 225.2,
+                          measuredPeakTflops: 66.6,
+                          hwLabel: '實測 L4 (PyTorch 探針)',
+                        }));
+                      }}
+                    >
+                      <Sparkles size={13} />
+                      <span>載入 L4 實測範例 (225.2 GB/s)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setCal((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                    >
+                      {cal.enabled ? '隱藏實機紫線' : '顯示實機紫線'}
+                    </button>
+                  </div>
+                  <div className="cal-grid">
+                    <label className="cal-field">
+                      <span>實測頻寬 (GB/s)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="1"
+                        className="cal-input mono-num"
+                        value={cal.measuredBwGBs}
+                        onChange={(e) =>
+                          setCal((prev) => ({
+                            ...prev,
+                            enabled: true,
+                            calMode: 'hw-roof',
+                            measuredBwGBs: Math.max(1, Number(e.target.value) || 1),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="cal-field">
+                      <span>實測算力屋頂 (TFLOPS)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        className="cal-input mono-num"
+                        value={cal.measuredPeakTflops}
+                        onChange={(e) =>
+                          setCal((prev) => ({
+                            ...prev,
+                            enabled: true,
+                            calMode: 'hw-roof',
+                            measuredPeakTflops: Math.max(0.1, Number(e.target.value) || 0.1),
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    填入 vLLM 實測輸出吞吐量（tokens/s）與並發數，在 Roofline 圖上畫出紫色實測菱形並算出硬體效率。
+                  </div>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn-primary-soft"
+                      onClick={() => {
+                        setGpuId('t4');
+                        setModelId('smollm2-135m');
+                        setPrecisionId('int4');
+                        setBatchSize(4);
+                        setContextLen(128);
+                        setCal((prev) => ({
+                          ...prev,
+                          enabled: true,
+                          calMode: 'vllm-point',
+                          tokPerSec: 861.15,
+                          batchSize: 4,
+                          label: 'Stage 5 T4 C=4',
+                        }));
+                      }}
+                    >
+                      <Sparkles size={13} />
+                      <span>載入 Stage 5 T4 C=4 實測</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setCal((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                    >
+                      {cal.enabled ? '隱藏實測菱形' : '顯示實測菱形'}
+                    </button>
+                  </div>
+                  <div className="cal-grid">
+                    <label className="cal-field">
+                      <span>實測吞吐 (tok/s)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="1"
+                        className="cal-input mono-num"
+                        value={cal.tokPerSec}
+                        onChange={(e) =>
+                          setCal((prev) => ({
+                            ...prev,
+                            enabled: true,
+                            calMode: 'vllm-point',
+                            tokPerSec: Math.max(1, Number(e.target.value) || 1),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="cal-field">
+                      <span>實測 Batch Size</span>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        max="1024"
+                        className="cal-input mono-num"
+                        value={cal.batchSize}
+                        onChange={(e) =>
+                          setCal((prev) => ({
+                            ...prev,
+                            enabled: true,
+                            calMode: 'vllm-point',
+                            batchSize: Math.max(1, Math.min(1024, Number(e.target.value) || 1)),
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
 
               <ColabRecipeBox instrument="roofline" />
             </div>

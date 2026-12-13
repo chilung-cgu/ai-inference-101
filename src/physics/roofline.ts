@@ -285,3 +285,46 @@ export function evaluateRooflineCalibration(
     diagnosisText,
   };
 }
+
+export interface MeasuredHardwareRoofResult {
+  measuredBwGBs: number;
+  measuredPeakTflops: number;
+  measuredRidgePoint: number;
+  bwEfficiencyPct: number;
+  computeEfficiencyPct: number;
+  diagnosisText: string;
+}
+
+/**
+ * Evaluate a user's real PyTorch hardware probe measurements (Bandwidth GB/s + Peak TFLOPS)
+ * against the theoretical datasheet Roofline curve.
+ */
+export function evaluateMeasuredHardwareRoof(
+  specCurve: RooflineCurveSpec,
+  measuredBwGBs: number,
+  measuredPeakTflops: number,
+): MeasuredHardwareRoofResult {
+  const bw = Math.max(1, measuredBwGBs);
+  const tflops = Math.max(0.1, measuredPeakTflops);
+  const measuredRidgePoint = computeRidgePoint(tflops, bw);
+  const bwEfficiencyPct = (bw / specCurve.memBandwidthGBs) * 100;
+  const computeEfficiencyPct = (tflops / specCurve.peakTflops) * 100;
+
+  let diagnosisText = `實測有效頻寬達規格表的 ${bwEfficiencyPct.toFixed(1)}%、持續算力達 ${computeEfficiencyPct.toFixed(1)}%。真實 GPU 受功耗牆與記憶體控制器開銷影響，通常落在規格的 60%–85%。`;
+  if (bwEfficiencyPct > 105 || computeEfficiencyPct > 105) {
+    diagnosisText =
+      '實測值超過所選 GPU 規格書上限！請確認上方主戰 GPU 型號是否選對，或檢查測試矩陣是否過小落入 L2 Cache。';
+  } else if (bwEfficiencyPct < 45 && computeEfficiencyPct < 45) {
+    diagnosisText =
+      '實測明顯低於典型有效屋頂（< 45%），可能存在散熱降頻、虛擬化資源共享或測試矩陣尚未吃滿核心。';
+  }
+
+  return {
+    measuredBwGBs: bw,
+    measuredPeakTflops: tflops,
+    measuredRidgePoint,
+    bwEfficiencyPct,
+    computeEfficiencyPct,
+    diagnosisText,
+  };
+}

@@ -29,7 +29,9 @@ export type GlossaryId =
   | 'prompt-vs-context'
   | 'ecc'
   | 'cuda-kernel'
-  | 'continuous-batching';
+  | 'continuous-batching'
+  | 'l2-cache'
+  | 'effective-roof';
 
 export interface GlossaryEntry {
   id: GlossaryId;
@@ -201,6 +203,26 @@ export const GLOSSARY_TERMS: Record<GlossaryId, GlossaryEntry> = {
       '這張 GPU 從「卡記憶體頻寬」切換到「卡算力極限」的臨界算術強度。任務的 AI 必須跨過這條線，才能真正吃滿規格表上的最高 TFLOPS。',
     concreteExample: 'L4 BF16 為 121,000 / 300 ≈ 403 FLOPs/Byte；H100 BF16 為 989,000 / 3,350 ≈ 295 FLOPs/Byte。',
     commonlyConfusedWith: '別以為貴的卡 Ridge Point 一定比較高：H100 頻寬放大倍數極大，Ridge Point（295）反而比 L4（403）更低！',
+  },
+  'l2-cache': {
+    id: 'l2-cache',
+    category: 'hardware',
+    title: 'L2 Cache（GPU 晶片內快取）',
+    enTerm: 'On-Chip L2 Cache',
+    plainDef:
+      '位於 GPU 晶片內部的超高速小倉庫（例如 NVIDIA L4 有 48 MB），頻寬比外部 VRAM 快好幾倍。如果微基準測試的權重小於 L2 容量，資料就不會真的走外部顯存，測出來的頻寬會虛高。',
+    concreteExample: '單顆 4096 × 4096 FP16 權重只有 32 MiB，整個塞得進 L4 的 48 MB L2 Cache，導致 Batch=1 測出假性 ~780 GB/s（遠高於顯存真實的 225 GB/s）。',
+    commonlyConfusedWith: '別把「小矩陣跑在 L2 Cache」誤當成真實 8B 模型速度：完整 8B 模型權重達 15 GiB，遠超 48 MB L2，每步 Decode 必定撞上外部 VRAM 頻寬牆。',
+  },
+  'effective-roof': {
+    id: 'effective-roof',
+    category: 'hardware',
+    title: '有效屋頂 vs 理論規格屋頂',
+    enTerm: 'Effective Measured Roof vs Datasheet Peak',
+    plainDef:
+      'GPU 規格表標示的 300 GB/s 或 121 TFLOPS 是實驗室理論極限；真實機器受限於 ECC、72W 功耗牆、記憶體控制器開銷與矩陣分塊，實測有效上限通常落在規格表的 60%–80%。',
+    concreteExample: 'NVIDIA L4 實測 GDDR6 有效頻寬約 225 GB/s（規格 300 GB/s 的 75%），實測 FP16 持續算力依矩陣形狀與功耗牆常落在 65–100 TFLOPS。',
+    commonlyConfusedWith: '別看到實測只到規格 75% 就以為程式寫壞了：系統效能工程師看的是「離有效屋頂還差多少」，而不是幻想跑出 100% 紙面數字。',
   },
   vram: {
     id: 'vram',

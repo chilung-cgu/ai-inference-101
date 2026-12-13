@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, Terminal } from 'lucide-react';
 import { COLAB_RECIPES, type ColabRecipeTarget } from '../../data/colabRecipes';
+import { GlossaryTerm } from '../controls/GlossaryTerm';
 
 interface ColabRecipeBoxProps {
   instrument: ColabRecipeTarget;
@@ -54,6 +55,13 @@ export function ColabRecipeBox({ instrument }: ColabRecipeBoxProps) {
       </div>
 
       <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>{track.summary}</div>
+
+      {activeTrack === 'pytorch' && (
+        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+          為什麼用 16 組矩陣（512 MiB）？避免單顆 32 MiB 矩陣整個塞進 GPU 的{' '}
+          <GlossaryTerm id="l2-cache">L2 Cache</GlossaryTerm> 測出虛高頻寬。
+        </div>
+      )}
 
       <div style={{ position: 'relative' }}>
         <button
