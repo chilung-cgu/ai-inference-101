@@ -14,9 +14,9 @@ describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => 
     expect(screen.getByText('AI Inference 101')).toBeInTheDocument();
     expect(screen.getByText(/00 · Step 1 \/ 3/)).toBeInTheDocument();
 
-    // Open top-bar 24-term Glossary Drawer, search "L2 Cache", verify 48 MB & Escape close
+    // Open top-bar 37-term Glossary Drawer, search "L2 Cache", verify 32 MiB & Escape close
     fireEvent.click(screen.getByRole('button', { name: '開啟名詞速查表' }));
-    expect(screen.getByText(/AI 推論名詞速查字典 \(24 詞\)/)).toBeInTheDocument();
+    expect(screen.getByText(/AI 推論名詞速查字典 \(37 詞\)/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('搜尋名詞'), { target: { value: 'L2 Cache' } });
     expect(screen.getByText(/L2 Cache（GPU 晶片內快取）/)).toBeInTheDocument();
     expect(screen.getByText(/32 MiB/)).toBeInTheDocument();
@@ -99,16 +99,73 @@ describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => 
     fireEvent.click(screen.getByRole('button', { name: '自由實驗' }));
     expect(screen.getByLabelText('Roofline 實驗參數控制')).toBeInTheDocument();
 
-    // Open Calibration drawer -> load L4 measured hardware roofline overlay (225.2 GB/s)
+    // Open Calibration drawer -> load L4 measured hardware roofline overlay (247.7 GB/s, 58.4 TFLOPS)
     fireEvent.click(screen.getByRole('button', { name: /填入我的實測數據/ }));
     expect(screen.getByText(/num_layers = 16/)).toBeInTheDocument();
     expect(screen.queryByText(/模擬 tok\/s/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /載入 L4 實測範例/ }));
-    expect(screen.getByText(/實機屋頂 296/)).toBeInTheDocument();
-    expect(screen.getByText(/規格 75\.1%/)).toBeInTheDocument();
+    expect(screen.getByText(/實機屋頂 236/)).toBeInTheDocument();
+    expect(screen.getByText(/規格 82\.6%/)).toBeInTheDocument();
 
     // Switch to vLLM point calibration mode
     fireEvent.click(screen.getByRole('button', { name: 'vLLM 真模型點 (tok/s)' }));
     expect(screen.getByRole('button', { name: /載入 Stage 5 T4 C=4 實測/ })).toBeInTheDocument();
+  });
+
+  it('supports Guided + Sandbox transitions across Phase 2 instruments 03 through 08', () => {
+    const cases: Array<{ hash: string; step1Match: RegExp; sandboxLabel: string }> = [
+      {
+        hash: '#instrument=kv-cache-vram',
+        step1Match: /步驟 1／4：看懂餐車與備餐檯/,
+        sandboxLabel: 'KV Cache 實驗參數控制',
+      },
+      {
+        hash: '#instrument=paged-attention',
+        step1Match: /步驟 1／4：傳統連續預留有多浪費/,
+        sandboxLabel: 'PagedAttention 實驗控制',
+      },
+      {
+        hash: '#instrument=continuous-batching',
+        step1Match: /步驟 1／4：Static Batching 的痛/,
+        sandboxLabel: '排程實驗控制',
+      },
+      {
+        hash: '#instrument=poisson-goodput',
+        step1Match: /步驟 1／4：為什麼到達率才 80%/,
+        sandboxLabel: 'Goodput 實驗控制',
+      },
+      {
+        hash: '#instrument=metrics-diagnostics',
+        step1Match: /步驟 1／4：看懂四軌同步診斷法/,
+        sandboxLabel: '/metrics 故障注入與盲測',
+      },
+      {
+        hash: '#instrument=multi-gpu-tp-pp',
+        step1Match: /步驟 1／4：為什麼 70B 非得多卡不可/,
+        sandboxLabel: '多卡策略控制',
+      },
+    ];
+
+    for (const c of cases) {
+      window.location.hash = c.hash;
+      const { unmount } = render(<App />);
+      expect(screen.getByText(c.step1Match)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '自由實驗' }));
+      expect(screen.getByLabelText(c.sandboxLabel)).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it('marks Blind Fault Triage complete in 07 metrics-diagnostics when root cause is selected', () => {
+    window.location.hash = '#instrument=metrics-diagnostics';
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '自由實驗' }));
+    fireEvent.click(screen.getByRole('button', { name: '考題 #1' }));
+    expect(screen.getByText(/盲測模式・答案隱藏/)).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'KV Cache Pool 耗盡觸發 Preemption 重算雪崩' }),
+    );
+    expect(screen.getByText(/判讀正確/)).toBeInTheDocument();
+    expect(screen.getByText(/1 \/ 16/)).toBeInTheDocument();
   });
 });

@@ -50,9 +50,9 @@ interface StoredRfCal {
 const DEFAULT_RF_CAL: StoredRfCal = {
   enabled: false,
   calMode: 'hw-roof',
-  measuredBwGBs: 225.2,
-  measuredPeakTflops: 66.6,
-  hwLabel: '實測 L4 (PyTorch 探針)',
+  measuredBwGBs: 247.7,
+  measuredPeakTflops: 58.4,
+  hwLabel: '實測 L4 (512 MiB 探針)',
   tokPerSec: 861.15,
   batchSize: 4,
   label: 'Stage 5 T4 C=4',
@@ -1217,14 +1217,14 @@ export function RooflineInstrument({
                           ...prev,
                           enabled: true,
                           calMode: 'hw-roof',
-                          measuredBwGBs: 225.2,
-                          measuredPeakTflops: 66.6,
-                          hwLabel: '實測 L4 (PyTorch 探針)',
+                          measuredBwGBs: 247.7,
+                          measuredPeakTflops: 58.4,
+                          hwLabel: '實測 L4 (512 MiB 探針)',
                         }));
                       }}
                     >
                       <Sparkles size={13} />
-                      <span>載入 L4 實測範例 (225.2 GB/s)</span>
+                      <span>載入 L4 實測範例 (247.7 GB/s)</span>
                     </button>
                     <button
                       type="button"

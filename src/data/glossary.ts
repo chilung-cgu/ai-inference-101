@@ -31,7 +31,20 @@ export type GlossaryId =
   | 'cuda-kernel'
   | 'continuous-batching'
   | 'l2-cache'
-  | 'effective-roof';
+  | 'effective-roof'
+  | 'gpu-mem-util'
+  | 'max-model-len'
+  | 'paged-attention'
+  | 'fragmentation'
+  | 'prefix-caching'
+  | 'chunked-prefill'
+  | 'hol-blocking'
+  | 'coordinated-omission'
+  | 'goodput'
+  | 'littles-law'
+  | 'preemption'
+  | 'tp-vs-pp'
+  | 'allreduce';
 
 export interface GlossaryEntry {
   id: GlossaryId;
@@ -283,6 +296,136 @@ export const GLOSSARY_TERMS: Record<GlossaryId, GlossaryEntry> = {
       '讓多組 Query 共用少數幾組 Key / Value 頭的設計，直接把要存進 VRAM 的 KV Cache 體積砍成好幾分之一。',
     concreteExample: 'Llama-3-8B 有 32 個 Q heads，但只配 8 個 KV heads（8:1），KV Cache 比傳統 MHA 省下 4 倍空間。',
     commonlyConfusedWith: '別只看總參數量（7B vs 8B）猜 KV Cache 大小：Qwen2.5-7B 只有 4 個 KV heads（56 KiB/tok），比 Llama-3-8B（128 KiB/tok）省一半以上！',
+  },
+  'gpu-mem-util': {
+    id: 'gpu-mem-util',
+    category: 'memory-quant',
+    title: '顯存預算比例（--gpu-memory-utilization）',
+    enTerm: 'vLLM GPU Memory Utilization',
+    plainDef:
+      '啟動 vLLM 時規定最多能圈走整張卡多少比例的 VRAM 來放權重加上 KV Cache Pool，預設 0.90（留 10% 給系統與臨時運算緩衝）。',
+    concreteExample: '在 22.5 GiB 可用空間的 L4 上設 0.90，vLLM 總預算就是 20.25 GiB；扣掉權重後，剩下的全部切成固定 KV Blocks。',
+    commonlyConfusedWith: '別以為它會像傳統程式一樣「用多少拿多少」：vLLM 開機就會預先圈滿這個比例的 KV Pool，同卡跑別的程式會立刻 OOM。',
+  },
+  'max-model-len': {
+    id: 'max-model-len',
+    category: 'memory-quant',
+    title: '最大上下文上限（--max-model-len）',
+    enTerm: 'Max Context Length',
+    plainDef:
+      '限制單一請求「輸入 Prompt ＋ 輸出 Generate」總共允許幾顆 tokens。這個值越大，vLLM 啟動前預留給單筆最壞情況的保護空間越大。',
+    concreteExample: '把 Llama-3-8B 的 --max-model-len 從 128k 降到 4096，能立刻解鎖 24 GB 卡的高併發容量而不報 KV pool 不足。',
+    commonlyConfusedWith: '別把模型宣稱支援的 128k 全部照抄進生產參數：實際業務只問 2k 字，設太大反而白白鎖死併發數！',
+  },
+  'paged-attention': {
+    id: 'paged-attention',
+    category: 'memory-quant',
+    title: 'PagedAttention（分頁注意力）',
+    enTerm: 'Virtual Memory Paging for KV Cache',
+    plainDef:
+      '借鏡作業系統虛擬記憶體的分頁想法，把 KV Cache 切成固定小塊（如 16 tokens 一塊 Block），不需連續實體位址，請求生成多少才現拿幾塊。',
+    concreteExample: '10 筆只聊 500 tokens 的請求在舊式預留會吃掉 10 × 4096 = 40,960 tokens 空間；PagedAttention 只需 320 塊 16-token Block（5,120 tokens），省下 87.5%。',
+    commonlyConfusedWith: '別以為 PagedAttention 讓算注意力數學變簡單：數學運算一樣，省的是記憶體浪費，靠的是多一層 Block Table 查表把併發翻倍。',
+  },
+  fragmentation: {
+    id: 'fragmentation',
+    category: 'memory-quant',
+    title: '記憶體碎片（Fragmentation）',
+    enTerm: 'Internal & External Memory Fragmentation',
+    plainDef:
+      '已分配卻實際沒裝滿資料的「夾縫浪費空間」。連續預留會產生巨量內部未用空間，分頁法把浪費壓縮到最後一塊未滿 Block（平均半個 Block）。',
+    concreteExample: 'block_size = 16 時，每筆請求最多只在最後一個 Block 浪費不到 15 tokens（約 < 2%），遠低於預留制動輒 60%–80% 的空洞。',
+    commonlyConfusedWith: '別誤以為把 block_size 調成 1 就最好：Block 太小會讓 Block Table 查表開銷與 GPU Kernel 載入效率變差，16 或 32 才是實戰甜點。',
+  },
+  'prefix-caching': {
+    id: 'prefix-caching',
+    category: 'memory-quant',
+    title: '前綴快取共享（Prefix Caching）',
+    enTerm: 'Automatic Prefix Caching (APC)',
+    plainDef:
+      '當多個請求開頭有完全相同的長系統提示詞（System Prompt）時，只算並只存「一份」KV Blocks 大家共用，直到後面文字分叉才各自開新塊。',
+    concreteExample: '16 位客人同用一段 1,500 tokens 的公司客服指令，開啟 APC 後那 93 塊共用 Block 只佔一份 VRAM，且新客人連 Prefill 都免重算。',
+    commonlyConfusedWith: '別以為只要文字「有一點點像」就能共享：Prefix Caching 是 Block 層級精確雜湊匹配，系統提示詞前段只要改一個字，後面整段就得重算。',
+  },
+  'chunked-prefill': {
+    id: 'chunked-prefill',
+    category: 'latency',
+    title: '分塊預填（Chunked Prefill）',
+    enTerm: 'Chunked Prefill (--enable-chunked-prefill)',
+    plainDef:
+      '把突然湧入的長 Prompt 切成固定小塊（如每次只算 512 tokens），讓穿插其中的 Decode 生成步驟也能同時執行，不再被整顆大 Prompt 卡死。',
+    concreteExample: '突然來一筆 4,096 tokens 的長文，原本會把線上其他人的 Decode 卡住 ~170 ms；切成 512 tokens 一塊後，每次只多 ~20 ms，打字依然滑順。',
+    commonlyConfusedWith: '別期待 Chunked Prefill 也能加快那筆「長 Prompt 自己」的速度：它保護的是同時在線其他人的 TPOT 尾延遲，長 Prompt 自己的 TTFT 反而會略長一點。',
+  },
+  'hol-blocking': {
+    id: 'hol-blocking',
+    category: 'latency',
+    title: '隊頭阻塞（Head-of-Line Blocking）',
+    enTerm: 'HoL Blocking',
+    plainDef:
+      '排在前面或中途插隊的單一超大任務佔滿整條通道，導致後面原本只要幾十毫秒就能處理完的小任務全部跟著乾等。',
+    concreteExample: 'Static Batching 等最慢長文一起交卷、或 Unchunked Prefill 一次吞下 8k tokens 讓 Decode 畫面整個凍住，都是典型 HoL 阻塞。',
+    commonlyConfusedWith: '別把所有延遲飆高都怪給「卡住整個佇列」：只有當單一大步驟佔住共用的計算資源時才是 HoL；純頻寬吃滿是全員等比例變慢。',
+  },
+  'coordinated-omission': {
+    id: 'coordinated-omission',
+    category: 'latency',
+    title: '協同遺漏陷阱（Coordinated Omission）',
+    enTerm: 'Closed-Loop vs Open-Loop Benchmark Bias',
+    plainDef:
+      '壓測工具採用固定併發迴圈（等上一筆回傳才送下一筆）時，一旦伺服器變慢，發送端自己也會跟著慢下來，結果把「本來該排隊的等待時間」全漏記，造出延遲低到像沒事的假象。',
+    concreteExample: '系統真實只能撐 10 RPS，用 8 個 closed-loop worker 測會看到「完美穩在 400 ms」；改用 Open-loop 12 RPS Poisson 流量打進去，真實 P95 TTFT 會立刻破 3 秒。',
+    commonlyConfusedWith: '別拿固定 concurrency 壓測出的低 P99 當作線上承諾：真實使用者不會因為上一位客人還沒問完就自動暫停點擊送出！',
+  },
+  goodput: {
+    id: 'goodput',
+    category: 'latency',
+    title: '有效服務吞吐（Goodput）',
+    enTerm: 'SLO-Compliant Throughput',
+    plainDef:
+      '不是算「系統一秒總共擠出幾個請求」，而是只計算「同時滿足 TTFT 與 TPOT 服務水準目標（SLO）的合格請求量」。超過轉折點後總吞吐還在升，Goodput 卻會直墜歸零。',
+    concreteExample: '規定 TTFT <= 500 ms 才合格：到達率壓到超過容量臨界時，雖然每秒仍回傳 12 筆，但每筆都等超過 2 秒，Goodput = 0 RPS！',
+    commonlyConfusedWith: '別在面試或選型簡報裡只拿 Raw tokens/s 充當最佳配置：高吞吐卻全員超時，對線上體驗就是完全不及格。',
+  },
+  'littles-law': {
+    id: 'littles-law',
+    category: 'latency',
+    title: '利特爾法則（Little’s Law）',
+    enTerm: 'L = lambda * W',
+    plainDef:
+      '系統中平均「在途同時存在的請求數 L」，永遠等於「到達率 lambda」乘以「每筆平均從進門到完成的停留時間 W」。不靠複雜模擬也能手算記憶體安全線。',
+    concreteExample: '每秒湧入 4 筆（lambda = 4 RPS），每筆平均待在系統 3 秒（W = 3s），GPU 裡同時就會累積 L = 4 * 3 = 12 筆請求佔用 KV Cache。',
+    commonlyConfusedWith: '別拿「純執行時間」去算 L：只要開始排隊，W 必須把排隊等待時間也算進去，所以超載時 W 暴增會連帶讓 L 與 VRAM 需求瞬間爆炸。',
+  },
+  preemption: {
+    id: 'preemption',
+    category: 'memory-quant',
+    title: '搶佔驅逐（Preemption）',
+    enTerm: 'KV Cache Eviction / Recompute',
+    plainDef:
+      '當正在生成的請求需要新的 KV Block、整座池子卻已經 100% 滿到一塊都擠不出來時，排程器被迫把較晚進來的請求「踢出 GPU」（丟棄重算或換出到 CPU RAM）。',
+    concreteExample: 'vLLM `/metrics` 裡的 `num_requests_preempted_total` 只要開始往上跳，代表 KV pool 已瀕臨雪崩，踢掉重算會同時拖垮吞吐與延遲。',
+    commonlyConfusedWith: '別把 Preemption 當作無痛自動緩衝：被踢掉重算（Recompute）會再吃一次 Prefill 算力，越踢越慢進入惡性循環！',
+  },
+  'tp-vs-pp': {
+    id: 'tp-vs-pp',
+    category: 'hardware',
+    title: '張量並行 vs 流水線並行（TP vs PP）',
+    enTerm: 'Tensor Parallelism vs Pipeline Parallelism',
+    plainDef:
+      '一張卡塞不下大模型時兩種切法：TP 把同一層矩陣橫著劈開讓多卡「同時算同一層」，能降單筆延遲；PP 把前後不同層串成接力線，每卡輪流算幾層，通訊極省但有流水線空泡（Bubble）。',
+    concreteExample: '4 張帶 NVLink 的卡跑 70B 選 TP=4 最快；4 張只有 PCIe 或跨兩台機器互連時，跑 TP 會被通訊卡死，改用 PP=4 或 DP 反而順。',
+    commonlyConfusedWith: '別以為把 8B 模型硬開 TP=2 就一定比較快：單卡本來就裝得下的模型，在一般 PCIe 卡上拆 TP 常被每層 AllReduce 通訊拖慢，反而不如開 2 個 DP 副本！',
+  },
+  allreduce: {
+    id: 'allreduce',
+    category: 'hardware',
+    title: '全歸約同步（AllReduce）',
+    enTerm: 'Collective AllReduce Synchronization',
+    plainDef:
+      '做 Tensor Parallelism 時，每張 GPU 各自算完矩陣一半的局部和，必須在這一層結束前彼此交換並加總，全部對齊拿到完整結果才能進下一層。',
+    concreteExample: 'Llama-3-70B 共 80 層，TP 下每層 Attention 一次、MLP 一次，等於每吐「1 顆 token」就要做 160 次必須彼此乾等的同步通訊！',
+    commonlyConfusedWith: '別只看資料量很小（幾 KB）就忽視 AllReduce：小訊息最致命的是「網路同步延遲（Latency）」乘上 160 次，在 PCIe 上能吃掉超過一半的 token 時間。',
   },
 };
 

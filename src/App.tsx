@@ -5,13 +5,18 @@ import { AppShell, type ThemeMode } from './components/layout/AppShell';
 import { BasicsWarmupInstrument } from './components/instruments/BasicsWarmupInstrument';
 import { PrefillDecodeInstrument } from './components/instruments/PrefillDecodeInstrument';
 import { RooflineInstrument } from './components/instruments/RooflineInstrument';
+import { KvCacheInstrument } from './components/instruments/KvCacheInstrument';
+import { PagedAttentionInstrument } from './components/instruments/PagedAttentionInstrument';
+import { ContinuousBatchingInstrument } from './components/instruments/ContinuousBatchingInstrument';
+import { PoissonGoodputInstrument } from './components/instruments/PoissonGoodputInstrument';
+import { MetricsDiagnosticsInstrument } from './components/instruments/MetricsDiagnosticsInstrument';
+import { MultiGpuInstrument } from './components/instruments/MultiGpuInstrument';
 import { GlossaryDrawer } from './components/panels/GlossaryDrawer';
-import { Phase2Preview } from './components/panels/Phase2Preview';
 
 const THEME_STORAGE_KEY = 'ai_inf_101_theme_v1';
 const PROGRESS_STORAGE_KEY = 'ai_inf_101_progress_v1';
 const GUIDED_DONE_STORAGE_KEY = 'ai_inf_101_guided_done_v1';
-const TOTAL_PHASE1_CHALLENGES = 4;
+const TOTAL_CHALLENGES = 16;
 
 function loadTheme(): ThemeMode {
   try {
@@ -119,7 +124,7 @@ export function App() {
         drawerOpen={drawerOpen}
         glossaryOpen={glossaryOpen}
         completedChallengeCount={completedCount}
-        totalChallengeCount={TOTAL_PHASE1_CHALLENGES}
+        totalChallengeCount={TOTAL_CHALLENGES}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         onSetDrawerOpen={setDrawerOpen}
         onSetGlossaryOpen={setGlossaryOpen}
@@ -151,10 +156,58 @@ export function App() {
             onMarkCompleted={handleMarkCompleted}
           />
         )}
-        {currentInstrument.status === 'phase2' && (
-          <Phase2Preview
+        {currentInstrument.id === 'kv-cache-vram' && (
+          <KvCacheInstrument
             instrument={currentInstrument}
-            onJumpReady={handleSelectInstrument}
+            completedIds={completedIds}
+            guidedCompleted={Boolean(guidedDone['kv-cache-vram'])}
+            onCompleteGuided={() => handleCompleteGuided('kv-cache-vram')}
+            onMarkCompleted={handleMarkCompleted}
+          />
+        )}
+        {currentInstrument.id === 'paged-attention' && (
+          <PagedAttentionInstrument
+            instrument={currentInstrument}
+            completedIds={completedIds}
+            guidedCompleted={Boolean(guidedDone['paged-attention'])}
+            onCompleteGuided={() => handleCompleteGuided('paged-attention')}
+            onMarkCompleted={handleMarkCompleted}
+          />
+        )}
+        {currentInstrument.id === 'continuous-batching' && (
+          <ContinuousBatchingInstrument
+            instrument={currentInstrument}
+            completedIds={completedIds}
+            guidedCompleted={Boolean(guidedDone['continuous-batching'])}
+            onCompleteGuided={() => handleCompleteGuided('continuous-batching')}
+            onMarkCompleted={handleMarkCompleted}
+          />
+        )}
+        {currentInstrument.id === 'poisson-goodput' && (
+          <PoissonGoodputInstrument
+            instrument={currentInstrument}
+            completedIds={completedIds}
+            guidedCompleted={Boolean(guidedDone['poisson-goodput'])}
+            onCompleteGuided={() => handleCompleteGuided('poisson-goodput')}
+            onMarkCompleted={handleMarkCompleted}
+          />
+        )}
+        {currentInstrument.id === 'metrics-diagnostics' && (
+          <MetricsDiagnosticsInstrument
+            instrument={currentInstrument}
+            completedIds={completedIds}
+            guidedCompleted={Boolean(guidedDone['metrics-diagnostics'])}
+            onCompleteGuided={() => handleCompleteGuided('metrics-diagnostics')}
+            onMarkCompleted={handleMarkCompleted}
+          />
+        )}
+        {currentInstrument.id === 'multi-gpu-tp-pp' && (
+          <MultiGpuInstrument
+            instrument={currentInstrument}
+            completedIds={completedIds}
+            guidedCompleted={Boolean(guidedDone['multi-gpu-tp-pp'])}
+            onCompleteGuided={() => handleCompleteGuided('multi-gpu-tp-pp')}
+            onMarkCompleted={handleMarkCompleted}
           />
         )}
       </AppShell>

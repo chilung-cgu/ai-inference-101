@@ -1,0 +1,439 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Activity } from 'lucide-react';
+import type { InstrumentSpec } from '../../data/curriculum';
+import { simulateQueueingGoodput } from '../../physics/queueingGoodput';
+import { GlossaryTerm } from '../controls/GlossaryTerm';
+import { LabSlider } from '../controls/LabSlider';
+import { ModeSwitchBar } from '../controls/ModeSwitchBar';
+import { SegmentedControl } from '../controls/SegmentedControl';
+import { ColabRecipeBox } from '../panels/ColabRecipeBox';
+import { GuidedReadingPane } from '../panels/GuidedReadingPane';
+import { GuidedStoryCard } from '../panels/GuidedStoryCard';
+
+interface Props {
+  instrument: InstrumentSpec;
+  completedIds: Record<string, boolean>;
+  guidedCompleted: boolean;
+  onCompleteGuided: () => void;
+  onMarkCompleted: (experimentId: string) => void;
+}
+
+const TRAFFIC_CV_OPTIONS = [
+  { value: '0', label: '均勻發送 (CV^2=0)' },
+  { value: '1', label: 'Poisson 到達 (CV^2=1)' },
+  { value: '2.5', label: '突發暴衝 (CV^2=2.5)' },
+] as const;
+
+export function PoissonGoodputInstrument({
+  instrument,
+  completedIds,
+  guidedCompleted,
+  onCompleteGuided,
+  onMarkCompleted,
+}: Props) {
+  const [mode, setMode] = useState<'guided' | 'sandbox'>('guided');
+  const [stepIndex, setStepIndex] = useState(0);
+
+  const [arrivalRate, setArrivalRate] = useState(7.5);
+  const [serviceCap, setServiceCap] = useState(12.0);
+  const [cvSquared, setCvSquared] = useState(1.0);
+  const [ttftSloMs, setTtftSloMs] = useState(500);
+  const [closedConcurrency, setClosedConcurrency] = useState(8);
+
+  const sim = useMemo(
+    () =>
+      simulateQueueingGoodput({
+        arrivalRateRps: arrivalRate,
+        serviceCapacityRps: serviceCap,
+        cvSquared,
+        ttftSloMs,
+        tpotSloMs: 50,
+        avgOutputTokens: 256,
+        closedLoopConcurrency: closedConcurrency,
+      }),
+    [arrivalRate, serviceCap, cvSquared, ttftSloMs, closedConcurrency],
+  );
+
+  useEffect(() => {
+    if (sim.rho >= 0.9 && sim.goodputRps < sim.rawThroughputRps * 0.5) {
+      onMarkCompleted('goodput-collapse');
+    }
+    if (cvSquared >= 2.0 && sim.ttftTrueP95Ms > sim.ttftOmittedP95Ms * 1.5) {
+      onMarkCompleted('goodput-burst-omission');
+    }
+  }, [sim.rho, sim.goodputRps, sim.rawThroughputRps, cvSquared, sim.ttftTrueP95Ms, sim.ttftOmittedP95Ms, onMarkCompleted]);
+
+  // SVG Chart coordinate helpers
+  const chartW = 580;
+  const chartH = 215;
+  const padL = 48;
+  const padR = 18;
+  const padT = 20;
+  const padB = 34;
+  const plotW = chartW - padL - padR;
+  const plotH = chartH - padT - padB;
+
+  const maxLambda = serviceCap * 1.3;
+  const maxYThroughput = serviceCap * 1.15;
+  const xForLambda = (l: number) => padL + (Math.min(maxLambda, l) / maxLambda) * plotW;
+  const yForRps = (r: number) => padT + plotH - (Math.min(maxYThroughput, r) / maxYThroughput) * plotH;
+
+  const maxLatDisplay = Math.max(ttftSloMs * 2.5, 2500);
+  const yForLat = (ms: number) => padT + plotH - (Math.min(maxLatDisplay, ms) / maxLatDisplay) * plotH;
+
+  const rawPath = sim.curve
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xForLambda(p.arrivalRateRps).toFixed(1)} ${yForRps(p.rawThroughputRps).toFixed(1)}`)
+    .join(' ');
+  const goodputPath = sim.curve
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xForLambda(p.arrivalRateRps).toFixed(1)} ${yForRps(p.goodputRps).toFixed(1)}`)
+    .join(' ');
+
+  const trueLatPath = sim.curve
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xForLambda(p.arrivalRateRps).toFixed(1)} ${yForLat(p.ttftTrueP95Ms).toFixed(1)}`)
+    .join(' ');
+  const omittedLatPath = sim.curve
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xForLambda(p.arrivalRateRps).toFixed(1)} ${yForLat(p.ttftOmittedP95Ms).toFixed(1)}`)
+    .join(' ');
+
+  const stepConfigs = useMemo(() => {
+    const step0Done = arrivalRate >= 8;
+    const step1Done = sim.rho >= 0.9;
+    const step2Done = cvSquared >= 1.0;
+    const step3Done = sim.littlesLawConcurrency > 0;
+
+    return [
+      {
+        title: '步驟 1／4：為什麼到達率才 80%，排隊就開始悄悄積水？',
+        narrative: (
+          <p>
+            就算平均到達率 <span className="mono-num">lambda</span> 還沒達到系統上限{' '}
+            <span className="mono-num">mu = {serviceCap.toFixed(0)} req/s</span>，
+            真實使用者不是軍人齊步走，而是隨機 <strong>Poisson</strong> 湧入：
+            只要幾秒鐘連續來幾筆，前面還沒消化完就得開始排隊。
+          </p>
+        ),
+        actionPrompt: '把「到達率 (lambda)」慢慢往系統上限逼近（試著調到 9–11 RPS），看紅色排隊曲線何時抬頭！',
+        actionDone: step0Done,
+        liveFeedback: `目前利用率 rho = ${(sim.rho * 100).toFixed(0)}%（${arrivalRate.toFixed(1)} / ${serviceCap.toFixed(0)} req/s）：平均排隊等待 ${sim.queueWaitMs.toFixed(0)} ms，真實 P95 TTFT 已來到 ${sim.ttftTrueP95Ms.toFixed(0)} ms。`,
+        control: (
+          <LabSlider
+            id="pg-guided-lambda"
+            label="到達率 lambda (req/s)"
+            value={arrivalRate}
+            min={1}
+            max={serviceCap * 1.25}
+            step={0.5}
+            unit="req/s"
+            onChange={setArrivalRate}
+          />
+        ),
+      },
+      {
+        title: '步驟 2／4：吞吐還在天花板，Goodput 卻雪崩歸零的瞬間',
+        narrative: (
+          <p>
+            注意看上方第一張圖：超過膝蓋轉折點（約 <span className="mono-num">{sim.kneeRps.toFixed(1)} req/s</span>）後，
+            藍色「總吞吐（Raw Throughput）」看起來依然硬挺，但因全員排隊超時（超過 {ttftSloMs} ms SLO），
+            橘色真正及格的 <GlossaryTerm id="goodput">Goodput</GlossaryTerm> 直接跌回零！
+          </p>
+        ),
+        actionPrompt: '把 lambda 推過 10.5 req/s（讓 rho >= 0.90），親眼看橘線與藍線徹底分道揚鑣。',
+        actionDone: step1Done,
+        liveFeedback: `目前 Raw 吞吐 = ${sim.rawThroughputRps.toFixed(1)} req/s，但 SLO 合格率僅 ${sim.sloPassRatePct.toFixed(0)}%，因此真正有用的 Goodput 只剩 ${sim.goodputRps.toFixed(1)} req/s！`,
+        control: (
+          <div className="guided-controls-stack">
+            <LabSlider
+              id="pg-guided-lambda2"
+              label="到達率 lambda (推高看雪崩)"
+              value={arrivalRate}
+              min={2}
+              max={serviceCap * 1.25}
+              step={0.5}
+              unit="req/s"
+              onChange={setArrivalRate}
+            />
+            <LabSlider
+              id="pg-guided-slo"
+              label="TTFT 服務及格線 (SLO)"
+              value={ttftSloMs}
+              min={250}
+              max={1200}
+              step={50}
+              unit="ms"
+              onChange={setTtftSloMs}
+            />
+          </div>
+        ),
+      },
+      {
+        title: '步驟 3／4：Coordinated Omission — 為什麼閉環壓測總是報喜不報憂？',
+        narrative: (
+          <p>
+            第二張圖的綠色虛線就是惡名昭彰的 <GlossaryTerm id="coordinated-omission">Coordinated Omission</GlossaryTerm>：
+            固定 {closedConcurrency} 條 Thread 的壓測工具等上一筆回傳才發下一筆，伺服器一卡它就自己放慢手腳，
+            漏記所有在門外苦等的時間，做出「延遲完美穩在幾百毫秒」的假報告。
+          </p>
+        ),
+        actionPrompt: '切換「流量突發度 (CV^2)」為突發暴衝 (2.5)，比較紅色真曲線與綠色假安全線的落差！',
+        actionDone: step2Done,
+        liveFeedback: `目前真實 Open-loop P95 TTFT 高達 ${sim.ttftTrueP95Ms.toFixed(0)} ms，但 Closed-loop 測法只回報 ${sim.ttftOmittedP95Ms.toFixed(0)} ms（嚴重低估 ${(sim.ttftTrueP95Ms - sim.ttftOmittedP95Ms).toFixed(0)} ms）！`,
+        control: (
+          <SegmentedControl
+            label="到達流量突發程度 (CV^2)"
+            value={String(cvSquared)}
+            options={[...TRAFFIC_CV_OPTIONS]}
+            onChange={(v) => setCvSquared(Number(v))}
+          />
+        ),
+      },
+      {
+        title: '步驟 4／4：Little’s Law — 用 L = lambda * W 預警顯存跟著爆',
+        narrative: (
+          <p>
+            排隊塞車不只害體驗超時：根據 <GlossaryTerm id="littles-law">Little’s Law（L = lambda * W）</GlossaryTerm>，
+            只要總停留時間 W 因排隊膨脹 5 倍，系統內同時積壓在途的請求數 L 也會瞬間暴增 5 倍，連帶擠爆 KV Cache 觸發 Preemption！
+          </p>
+        ),
+        actionPrompt: '觀察下方 Little’s Law 算出的平均在途請求數 L，體驗排隊如何把系統拖入連鎖反應。',
+        actionDone: step3Done,
+        liveFeedback: `在到達率 ${arrivalRate.toFixed(1)} req/s 與平均總停留時間 ${((sim.queueWaitMs + sim.meanServiceTimeMs) / 1000).toFixed(2)} s 下，系統平均累積 L = ${sim.littlesLawConcurrency.toFixed(1)} 筆並發請求佔用排隊與顯存資源。`,
+        control: (
+          <LabSlider
+            id="pg-guided-cap"
+            label="GPU 服務上限容量 mu (req/s)"
+            value={serviceCap}
+            min={6}
+            max={24}
+            step={1}
+            unit="req/s"
+            onChange={setServiceCap}
+          />
+        ),
+      },
+    ];
+  }, [sim, arrivalRate, serviceCap, ttftSloMs, closedConcurrency, cvSquared]);
+
+  const activeStep = stepConfigs[stepIndex] ?? stepConfigs[0];
+
+  return (
+    <div className="workbench-grid">
+      <div className="stage-pane">
+        <ModeSwitchBar
+          mode={mode}
+          onChange={setMode}
+          guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
+        />
+
+        <div className="instrument-stage-card">
+          <div className="stage-card-header">
+            <div className="stage-title-row">
+              <Activity size={16} />
+              <h3>
+                Goodput 懸崖 &amp; Coordinated Omission 對照（Knee ≈{' '}
+                <span className="mono-num">{sim.kneeRps.toFixed(1)}</span> req/s）
+              </h3>
+            </div>
+            <span className="stage-chip mono-num">
+              rho = {(sim.rho * 100).toFixed(0)}%
+            </span>
+          </div>
+
+          {/* Chart 1: Raw Throughput vs Goodput */}
+          <svg
+            viewBox={`0 0 ${chartW} ${chartH}`}
+            className="telemetry-svg"
+            role="img"
+            aria-label="Raw Throughput 與 Goodput 對照曲線"
+          >
+            <text x={padL} y={13} className="chart-subtitle">
+              1. 總吞吐（藍虛線）vs 真正合乎 SLO 的 Goodput（橘實線）
+            </text>
+            <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} className="axis-line" />
+            <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} className="axis-line" />
+
+            <line
+              x1={xForLambda(sim.kneeRps)}
+              y1={padT}
+              x2={xForLambda(sim.kneeRps)}
+              y2={padT + plotH}
+              className="knee-line"
+            />
+            <text x={xForLambda(sim.kneeRps) + 4} y={padT + 12} className="knee-label mono-num">
+              SLA Knee {sim.kneeRps.toFixed(1)}
+            </text>
+
+            <path d={rawPath} className="curve-raw-rps" />
+            <path d={goodputPath} className="curve-goodput-rps" />
+
+            <circle cx={xForLambda(arrivalRate)} cy={yForRps(sim.rawThroughputRps)} r={5} className="dot-raw" />
+            <circle cx={xForLambda(arrivalRate)} cy={yForRps(sim.goodputRps)} r={6} className="dot-goodput" />
+
+            <text x={padL + plotW / 2} y={chartH - 8} textAnchor="middle" className="axis-label">
+              請求到達率 lambda (req/s)
+            </text>
+            <text x={8} y={padT + 12} className="axis-label">RPS</text>
+          </svg>
+
+          {/* Chart 2: True Open-Loop P95 vs Omitted Closed-Loop */}
+          <svg
+            viewBox={`0 0 ${chartW} ${chartH}`}
+            className="telemetry-svg"
+            role="img"
+            aria-label="Open-loop 真 P95 與 Closed-loop 假安全對照"
+          >
+            <text x={padL} y={13} className="chart-subtitle">
+              2. 真實 Open-Loop P95 TTFT（紅實線）vs Closed-Loop 漏計假線（綠虛線）
+            </text>
+            <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} className="axis-line" />
+            <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} className="axis-line" />
+
+            <line
+              x1={padL}
+              y1={yForLat(ttftSloMs)}
+              x2={padL + plotW}
+              y2={yForLat(ttftSloMs)}
+              className="slo-limit-line"
+            />
+            <text x={padL + 6} y={yForLat(ttftSloMs) - 5} className="slo-label mono-num">
+              TTFT SLO = {ttftSloMs} ms
+            </text>
+
+            <path d={omittedLatPath} className="curve-omitted-lat" />
+            <path d={trueLatPath} className="curve-true-lat" />
+
+            <circle cx={xForLambda(arrivalRate)} cy={yForLat(sim.ttftOmittedP95Ms)} r={5} className="dot-omitted" />
+            <circle cx={xForLambda(arrivalRate)} cy={yForLat(sim.ttftTrueP95Ms)} r={6} className="dot-true-lat" />
+
+            <text x={padL + plotW / 2} y={chartH - 8} textAnchor="middle" className="axis-label">
+              請求到達率 lambda (req/s)
+            </text>
+            <text x={8} y={padT + 12} className="axis-label">ms</text>
+          </svg>
+
+          <div className="kpi-grid">
+            <div className="kpi-tile">
+              <span className="kpi-label">Goodput (合格吞吐)</span>
+              <span className={`kpi-value mono-num ${sim.sloPassRatePct < 50 ? 'text-danger' : 'text-ok'}`}>
+                {sim.goodputRps.toFixed(1)} req/s
+              </span>
+              <span className="kpi-sub mono-num">
+                Raw {sim.rawThroughputRps.toFixed(1)} · 合格 {sim.sloPassRatePct.toFixed(0)}%
+              </span>
+            </div>
+            <div className="kpi-tile">
+              <span className="kpi-label">真實 P95 TTFT</span>
+              <span className={`kpi-value mono-num ${sim.ttftTrueP95Ms > ttftSloMs ? 'text-danger' : 'text-ok'}`}>
+                {sim.ttftTrueP95Ms.toFixed(0)} ms
+              </span>
+              <span className="kpi-sub mono-num">排隊等待 {sim.queueWaitMs.toFixed(0)} ms</span>
+            </div>
+            <div className="kpi-tile">
+              <span className="kpi-label">Closed-loop 假報告</span>
+              <span className="kpi-value mono-num">{sim.ttftOmittedP95Ms.toFixed(0)} ms</span>
+              <span className="kpi-sub mono-num">少測 {(sim.ttftTrueP95Ms - sim.ttftOmittedP95Ms).toFixed(0)} ms</span>
+            </div>
+            <div className="kpi-tile">
+              <span className="kpi-label">Little’s Law (L = lambda*W)</span>
+              <span className="kpi-value mono-num">{sim.littlesLawConcurrency.toFixed(1)} req</span>
+              <span className="kpi-sub mono-num">同時佔位在途請求</span>
+            </div>
+          </div>
+        </div>
+
+        {mode === 'sandbox' && (
+          <div className="control-deck" aria-label="Goodput 實驗控制">
+            <div className="preset-grid">
+              <SegmentedControl
+                label="到達流量分佈突發性 (CV^2)"
+                value={String(cvSquared)}
+                options={[...TRAFFIC_CV_OPTIONS]}
+                onChange={(v) => setCvSquared(Number(v))}
+              />
+            </div>
+            <div className="sliders-grid">
+              <LabSlider
+                id="pg-lambda"
+                label="到達率 lambda (req/s)"
+                value={arrivalRate}
+                min={0.5}
+                max={serviceCap * 1.25}
+                step={0.5}
+                unit="req/s"
+                onChange={setArrivalRate}
+              />
+              <LabSlider
+                id="pg-mu"
+                label="系統極限容量 mu (req/s)"
+                value={serviceCap}
+                min={6}
+                max={24}
+                step={1}
+                unit="req/s"
+                onChange={setServiceCap}
+              />
+              <LabSlider
+                id="pg-slo"
+                label="TTFT SLO 及格線"
+                value={ttftSloMs}
+                min={200}
+                max={1500}
+                step={50}
+                unit="ms"
+                onChange={setTtftSloMs}
+              />
+              <LabSlider
+                id="pg-closed"
+                label="Closed-loop 壓測併發執行緒數"
+                value={closedConcurrency}
+                min={1}
+                max={32}
+                step={1}
+                unit="threads"
+                onChange={setClosedConcurrency}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="story-pane">
+        {mode === 'guided' ? (
+          <GuidedStoryCard
+            stepIndex={stepIndex}
+            totalSteps={stepConfigs.length}
+            stepTitle={activeStep.title}
+            narrative={activeStep.narrative}
+            actionPrompt={activeStep.actionPrompt}
+            actionDone={activeStep.actionDone}
+            liveFeedback={activeStep.liveFeedback}
+            stepControl={activeStep.control}
+            onSelectStep={setStepIndex}
+            onPrev={() => setStepIndex((i) => Math.max(0, i - 1))}
+            onNext={() => {
+              if (stepIndex < stepConfigs.length - 1) {
+                setStepIndex((i) => i + 1);
+              } else {
+                onCompleteGuided();
+                setMode('sandbox');
+              }
+            }}
+            finalCtaLabel="完成導覽，進入自由實驗室"
+          />
+        ) : (
+          <GuidedReadingPane
+            instrument={instrument}
+            completedExperimentIds={completedIds}
+            calibrationPanel={
+              <details className="calibration-details">
+                <summary>實機對照：用 Open-Loop --request-rate 避開壓測盲點</summary>
+                <div className="calibration-body">
+                  <ColabRecipeBox instrument="poisson-goodput" />
+                </div>
+              </details>
+            }
+          />
+        )}
+      </div>
+    </div>
+  );
+}

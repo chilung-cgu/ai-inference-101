@@ -20,12 +20,20 @@ interface GuidedReadingPaneProps {
 
 function renderTextWithGlossary(text: string): ReactNode {
   const tokens: Array<{ match: string; id: Parameters<typeof GlossaryTerm>[0]['id'] }> = [
-    { match: 'KV Cache', id: 'kv-cache' },
+    { match: 'Coordinated Omission', id: 'coordinated-omission' },
     { match: 'Continuous Batching', id: 'continuous-batching' },
+    { match: 'PagedAttention', id: 'paged-attention' },
+    { match: 'Prefix Caching', id: 'prefix-caching' },
+    { match: 'Chunked Prefill', id: 'chunked-prefill' },
+    { match: 'Little’s Law', id: 'littles-law' },
+    { match: 'KV Cache', id: 'kv-cache' },
     { match: 'Tensor Core', id: 'tensor-core' },
     { match: 'Arithmetic Intensity', id: 'ai' },
     { match: '算術強度', id: 'ai' },
     { match: 'Ridge Point', id: 'ridge' },
+    { match: 'AllReduce', id: 'allreduce' },
+    { match: 'Preemption', id: 'preemption' },
+    { match: 'Goodput', id: 'goodput' },
     { match: 'Prefill', id: 'prefill' },
     { match: 'Decode', id: 'decode' },
     { match: 'TFLOPS', id: 'flops' },

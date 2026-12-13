@@ -120,7 +120,7 @@ export function AppShell({
               <div>
                 <div style={{ fontWeight: 700, fontSize: 15 }}>推論效能物理儀器目錄</div>
                 <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                  Phase 1.5（00 暖身＋01–02 支援新手導覽 ⇄ 自由實驗，03–08 Phase 2 預留）
+                  v1.0.0 完整版（00 暖身 ＋ 01–08 全 8 台支援新手導覽 ⇄ 自由實驗）
                 </div>
               </div>
               <button

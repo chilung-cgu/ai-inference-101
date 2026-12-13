@@ -18,6 +18,15 @@ import {
   evaluateRooflineCalibration,
   simulateRoofline,
 } from '../physics/roofline';
+import { simulateKvCache } from '../physics/kvCache';
+import { simulatePagedAttention } from '../physics/pagedAttention';
+import { simulateBatchingScheduler } from '../physics/batchingScheduler';
+import { simulateQueueingGoodput } from '../physics/queueingGoodput';
+import {
+  FAULT_SCENARIO_PRESETS,
+  simulateMetricsTelemetry,
+} from '../physics/metricsDiagnostics';
+import { simulateMultiGpu } from '../physics/multiGpu';
 
 describe('Hardware & Model Physics Constants', () => {
   it('computes exact Llama-3-8B BF16 KV cache per token as 131,072 bytes (128 KiB)', () => {
@@ -219,5 +228,194 @@ describe('Roofline Simulator', () => {
 
     const l2Overshoot = evaluateMeasuredHardwareRoof(l4Sim.primaryCurve, 780, 120);
     expect(l2Overshoot.diagnosisText).toContain('L2 Cache');
+  });
+});
+
+describe('Phase 2 Physics Models (03 - 08)', () => {
+  it('03 kvCache computes exact Llama-3-8B weights + 128 KiB/tok KV headroom and INT4 unlock', () => {
+    const bf16 = simulateKvCache({
+      gpuId: 'l4',
+      modelId: 'llama3-8b',
+      weightPrecision: 'bf16',
+      kvDtype: 'fp16',
+      gpuMemoryUtilization: 0.9,
+      contextLen: 4096,
+      concurrency: 16,
+    });
+    expect(bf16.kvKiBPerToken).toBe(128);
+    expect(bf16.kvPerRequestMiB).toBe(512);
+    expect(bf16.status).toBe('oom-kv');
+
+    const int4Fp8Kv = simulateKvCache({
+      gpuId: 'l4',
+      modelId: 'llama3-8b',
+      weightPrecision: 'int4',
+      kvDtype: 'fp8',
+      gpuMemoryUtilization: 0.9,
+      contextLen: 4096,
+      concurrency: 32,
+    });
+    expect(int4Fp8Kv.kvKiBPerToken).toBe(64);
+    expect(int4Fp8Kv.status).toBe('healthy');
+    expect(int4Fp8Kv.maxConcurrentRequests).toBeGreaterThan(32);
+  });
+
+  it('04 pagedAttention slashes contiguous fragmentation and shares prefix blocks under APC', () => {
+    const noApc = simulatePagedAttention({
+      blockSizeTokens: 16,
+      maxModelLen: 16384,
+      kvPoolTokensCapacity: 65536,
+      kvBytesPerToken: 128 * 1024,
+      activeRequests: 8,
+      avgPromptTokens: 1280,
+      avgGenTokens: 256,
+      sharedSystemPromptTokens: 1024,
+      enablePrefixCaching: false,
+    });
+    expect(noApc.pagedMemorySavedVsContiguousPct).toBeGreaterThan(80);
+    expect(noApc.pagedMaxConcurrency).toBeGreaterThan(noApc.contiguousMaxConcurrency);
+    expect(noApc.sharedPrefixBlocks).toBe(0);
+
+    const withApc = simulatePagedAttention({
+      blockSizeTokens: 16,
+      maxModelLen: 16384,
+      kvPoolTokensCapacity: 65536,
+      kvBytesPerToken: 128 * 1024,
+      activeRequests: 8,
+      avgPromptTokens: 1280,
+      avgGenTokens: 256,
+      sharedSystemPromptTokens: 1024,
+      enablePrefixCaching: true,
+    });
+    expect(withApc.sharedPrefixBlocks).toBe(64);
+    expect(withApc.prefixSavedTokens).toBeGreaterThan(0);
+    expect(withApc.pagedAllocatedBlocks).toBeLessThan(noApc.pagedAllocatedBlocks);
+  });
+
+  it('05 batchingScheduler contrasts static bubbles, continuous HoL spike, and chunked prefill rescue', () => {
+    const stat = simulateBatchingScheduler({
+      mode: 'static',
+      maxBatchSize: 4,
+      longPrefillTokens: 4096,
+      prefillChunkSize: 512,
+      shortDecodeSteps: 8,
+      longDecodeSteps: 22,
+      speculativeEnabled: false,
+    });
+    const cont = simulateBatchingScheduler({
+      mode: 'continuous',
+      maxBatchSize: 4,
+      longPrefillTokens: 4096,
+      prefillChunkSize: 512,
+      shortDecodeSteps: 8,
+      longDecodeSteps: 22,
+      speculativeEnabled: false,
+    });
+    const chunked = simulateBatchingScheduler({
+      mode: 'chunked-prefill',
+      maxBatchSize: 4,
+      longPrefillTokens: 4096,
+      prefillChunkSize: 512,
+      shortDecodeSteps: 8,
+      longDecodeSteps: 22,
+      speculativeEnabled: false,
+    });
+
+    expect(stat.bubbleWastePct).toBeGreaterThan(cont.bubbleWastePct);
+    expect(cont.p99ItlMs).toBeGreaterThan(150);
+    expect(chunked.p99ItlMs).toBeLessThan(cont.p99ItlMs * 0.4);
+  });
+
+  it('06 queueingGoodput exhibits SLO Goodput collapse and Coordinated Omission gap under high load', () => {
+    const healthy = simulateQueueingGoodput({
+      arrivalRateRps: 4,
+      serviceCapacityRps: 12,
+      cvSquared: 1,
+      ttftSloMs: 500,
+      tpotSloMs: 50,
+      avgOutputTokens: 256,
+      closedLoopConcurrency: 8,
+    });
+    const overloaded = simulateQueueingGoodput({
+      arrivalRateRps: 11.4,
+      serviceCapacityRps: 12,
+      cvSquared: 2.5,
+      ttftSloMs: 500,
+      tpotSloMs: 50,
+      avgOutputTokens: 256,
+      closedLoopConcurrency: 8,
+    });
+    expect(healthy.sloPassRatePct).toBeGreaterThan(80);
+    expect(overloaded.ttftTrueP95Ms).toBeGreaterThan(overloaded.ttftOmittedP95Ms * 2);
+    expect(overloaded.goodputRps).toBeLessThan(overloaded.rawThroughputRps * 0.25);
+    expect(overloaded.littlesLawConcurrency).toBeGreaterThan(healthy.littlesLawConcurrency);
+  });
+
+  it('07 metricsDiagnostics produces distinct signatures for KV thrash vs unchunked prefill vs hardware throttle', () => {
+    const kvPreset = FAULT_SCENARIO_PRESETS.find((p) => p.id === 'kv-thrash')!;
+    const kvRes = simulateMetricsTelemetry({
+      scenario: 'kv-thrash',
+      trafficLoadPct: kvPreset.trafficLoadPct,
+      kvHeadroomPct: kvPreset.kvHeadroomPct,
+      chunkedPrefillEnabled: kvPreset.chunkedPrefillEnabled,
+    });
+    expect(kvRes.peakKvPct).toBeGreaterThan(95);
+    expect(kvRes.totalPreemptions).toBeGreaterThan(0);
+
+    const prefillRes = simulateMetricsTelemetry({
+      scenario: 'prefill-spike',
+      trafficLoadPct: 72,
+      kvHeadroomPct: 38,
+      chunkedPrefillEnabled: false,
+    });
+    expect(prefillRes.totalPreemptions).toBe(0);
+    expect(prefillRes.peakTpotMs).toBeGreaterThan(70);
+
+    const prefillMitigated = simulateMetricsTelemetry({
+      scenario: 'prefill-spike',
+      trafficLoadPct: 72,
+      kvHeadroomPct: 38,
+      chunkedPrefillEnabled: true,
+    });
+    expect(prefillMitigated.peakTpotMs).toBeLessThan(prefillRes.peakTpotMs * 0.6);
+  });
+
+  it('08 multiGpu exposes PCIe AllReduce penalty vs NVLink TP, PP tradeoff, and DP for single-GPU fits', () => {
+    const tpNvlink = simulateMultiGpu({
+      gpuId: 'a100',
+      modelId: 'llama3-70b',
+      precision: 'bf16',
+      numGpus: 4,
+      strategy: 'tp',
+      interconnect: 'nvlink',
+      concurrency: 8,
+      avgSeqLen: 2048,
+    });
+    const tpPcie = simulateMultiGpu({
+      gpuId: 'a100',
+      modelId: 'llama3-70b',
+      precision: 'bf16',
+      numGpus: 4,
+      strategy: 'tp',
+      interconnect: 'pcie4',
+      concurrency: 8,
+      avgSeqLen: 2048,
+    });
+    expect(tpNvlink.allReduceCountPerToken).toBe(160);
+    expect(tpPcie.commSharePct).toBeGreaterThan(tpNvlink.commSharePct);
+    expect(tpPcie.effectiveTpotMs).toBeGreaterThan(tpNvlink.effectiveTpotMs);
+
+    const dp8b = simulateMultiGpu({
+      gpuId: 'l4',
+      modelId: 'llama3-8b',
+      precision: 'int4',
+      numGpus: 4,
+      strategy: 'dp',
+      interconnect: 'pcie4',
+      concurrency: 16,
+      avgSeqLen: 2048,
+    });
+    expect(dp8b.fitsInVram).toBe(true);
+    expect(dp8b.commOverheadMsPerToken).toBe(0);
   });
 });

@@ -1,0 +1,378 @@
+import { useEffect, useMemo, useState } from 'react';
+import { CalendarClock } from 'lucide-react';
+import type { InstrumentSpec } from '../../data/curriculum';
+import {
+  type SchedulerMode,
+  simulateBatchingScheduler,
+} from '../../physics/batchingScheduler';
+import { GlossaryTerm } from '../controls/GlossaryTerm';
+import { LabSlider } from '../controls/LabSlider';
+import { ModeSwitchBar } from '../controls/ModeSwitchBar';
+import { SegmentedControl } from '../controls/SegmentedControl';
+import { ColabRecipeBox } from '../panels/ColabRecipeBox';
+import { GuidedReadingPane } from '../panels/GuidedReadingPane';
+import { GuidedStoryCard } from '../panels/GuidedStoryCard';
+
+interface Props {
+  instrument: InstrumentSpec;
+  completedIds: Record<string, boolean>;
+  guidedCompleted: boolean;
+  onCompleteGuided: () => void;
+  onMarkCompleted: (experimentId: string) => void;
+}
+
+const SCHEDULER_OPTIONS: { value: SchedulerMode; label: string }[] = [
+  { value: 'static', label: 'Static Batching' },
+  { value: 'continuous', label: 'Continuous (未切塊)' },
+  { value: 'chunked-prefill', label: 'Chunked Prefill' },
+];
+
+const SPEC_OPTIONS = [
+  { value: 'off', label: '標準 Decode' },
+  { value: 'on', label: 'Speculative 解碼' },
+] as const;
+
+export function ContinuousBatchingInstrument({
+  instrument,
+  completedIds,
+  guidedCompleted,
+  onCompleteGuided,
+  onMarkCompleted,
+}: Props) {
+  const [mode, setMode] = useState<'guided' | 'sandbox'>('guided');
+  const [stepIndex, setStepIndex] = useState(0);
+
+  const [schedMode, setSchedMode] = useState<SchedulerMode>('static');
+  const [maxBatchSize, setMaxBatchSize] = useState(4);
+  const [longPrefill, setLongPrefill] = useState(4096);
+  const [chunkSize, setChunkSize] = useState(512);
+  const [speculativeEnabled, setSpeculativeEnabled] = useState(false);
+
+  const sim = useMemo(
+    () =>
+      simulateBatchingScheduler({
+        mode: schedMode,
+        maxBatchSize,
+        longPrefillTokens: longPrefill,
+        prefillChunkSize: chunkSize,
+        shortDecodeSteps: 8,
+        longDecodeSteps: 22,
+        speculativeEnabled,
+      }),
+    [schedMode, maxBatchSize, longPrefill, chunkSize, speculativeEnabled],
+  );
+
+  useEffect(() => {
+    if (schedMode === 'continuous' && sim.gpuComputeUtilizationPct >= 75) {
+      onMarkCompleted('batch-kill-bubble');
+    }
+    if (schedMode === 'chunked-prefill' && longPrefill >= 4096 && chunkSize <= 512) {
+      onMarkCompleted('batch-chunked-rescue');
+    }
+  }, [schedMode, sim.gpuComputeUtilizationPct, longPrefill, chunkSize, onMarkCompleted]);
+
+  const stepConfigs = useMemo(() => {
+    const step0Done = schedMode === 'static' || sim.bubbleWastePct >= 0;
+    const step1Done = schedMode === 'continuous' || schedMode === 'chunked-prefill';
+    const step2Done = schedMode === 'chunked-prefill' && chunkSize <= 512;
+    const step3Done = speculativeEnabled || schedMode === 'chunked-prefill';
+
+    return [
+      {
+        title: '步驟 1／4：Static Batching 的痛 — 短客人陪最慢長文乾等空轉',
+        narrative: (
+          <p>
+            早期 <GlossaryTerm id="batch-size">Batch</GlossaryTerm> 必須整批同進同出：第 1 位客人要寫 22 個字，另外 3 位客人第 8 步就講完了，
+            卻被迫佔著灰色「空泡（Bubble）」乾等，讓整張 GPU 算力大量放空。
+          </p>
+        ),
+        actionPrompt: '先停留在 Static Batching，看看甘特圖右半部滿滿的灰色 Bubble 浪費佔比。',
+        actionDone: step0Done,
+        liveFeedback: `目前 Static Batching 下，排程空泡浪費高達 ${sim.bubbleWastePct.toFixed(0)}%，GPU 有效忙碌率僅 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，整體吞吐 ${sim.throughputTokPerSec.toFixed(0)} tok/s。`,
+        control: (
+          <SegmentedControl
+            label="排程模式（先體驗 Static）"
+            value={schedMode}
+            options={SCHEDULER_OPTIONS}
+            onChange={setSchedMode}
+          />
+        ),
+      },
+      {
+        title: '步驟 2／4：Iteration-level 排程解放，卻踩到 Prefill 隊頭阻塞',
+        narrative: (
+          <p>
+            切到 <GlossaryTerm id="continuous-batching">Continuous Batching</GlossaryTerm>，任何人寫完{' '}
+            <code>EOS</code> 下一步就釋出槽位給排隊新客，空泡幾乎消失！但看第 4 步：突然插進一筆{' '}
+            <span className="mono-num">{longPrefill}</span> tok 長文，整組線上 Decode 瞬間被卡凍！這就是{' '}
+            <GlossaryTerm id="hol-blocking">隊頭阻塞（HoL Blocking）</GlossaryTerm>。
+          </p>
+        ),
+        actionPrompt: '切換到「Continuous (未切塊)」觀察第 4 步紅色 HoL 卡頓尖刺！',
+        actionDone: step1Done,
+        liveFeedback: `目前空泡已降至 ${sim.bubbleWastePct.toFixed(0)}%、有效利用率 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，但未切塊長 Prefill 造成了 ${sim.holBlockingSpikeMs.toFixed(0)} ms 的單步停頓，把 P99 ITL 拉高到 ${sim.p99ItlMs.toFixed(0)} ms！`,
+        control: (
+          <div className="guided-controls-stack">
+            <SegmentedControl
+              label="切換為 Continuous Batching"
+              value={schedMode}
+              options={SCHEDULER_OPTIONS}
+              onChange={setSchedMode}
+            />
+            <LabSlider
+              id="cb-guided-longp"
+              label="突發長 Prompt 長度"
+              value={longPrefill}
+              min={1024}
+              max={8192}
+              scale="log2"
+              unit="tok"
+              onChange={setLongPrefill}
+            />
+          </div>
+        ),
+      },
+      {
+        title: '步驟 3／4：Chunked Prefill 把大貨車拆包，救回 P99 滑順打字感',
+        narrative: (
+          <p>
+            打開 <GlossaryTerm id="chunked-prefill">Chunked Prefill</GlossaryTerm>（對應 vLLM{' '}
+            <code>--max-num-batched-tokens</code>），規定長 Prompt 每次只能拿固定小塊跟線上 Decode 輪流混跑，
+            從根本上消除百毫秒級卡頓尖刺。
+          </p>
+        ),
+        actionPrompt: '切到「Chunked Prefill」並把 Chunk 設為 512 或 256，觀察 P99 ITL 銳減！',
+        actionDone: step2Done,
+        liveFeedback: `切換 Chunk=${chunkSize} 後，最大單步延遲被鎖在 ${sim.holBlockingSpikeMs.toFixed(0)} ms，P99 ITL 直接壓低到 ${sim.p99ItlMs.toFixed(0)} ms（平均 ITL ${sim.avgItlMs.toFixed(0)} ms）！`,
+        control: (
+          <div className="guided-controls-stack">
+            <SegmentedControl
+              label="啟用 Chunked Prefill"
+              value={schedMode}
+              options={SCHEDULER_OPTIONS}
+              onChange={setSchedMode}
+            />
+            <LabSlider
+              id="cb-guided-chunk"
+              label="--max-num-batched-tokens (Chunk)"
+              value={chunkSize}
+              min={128}
+              max={2048}
+              scale="log2"
+              unit="tok"
+              onChange={setChunkSize}
+            />
+          </div>
+        ),
+      },
+      {
+        title: '步驟 4／4：進階加碼 — Speculative Decoding 如何用小草稿加速單步',
+        narrative: (
+          <p>
+            既然 Decode 本質是 <GlossaryTerm id="bandwidth">Memory-bound</GlossaryTerm>、每次搬整包權重只吐 1 顆 token 很浪費，
+            Speculative Decoding 讓小模型一次猜多顆字給大模型同時批改，把單步時間壓得更短、吞吐再上一層！
+          </p>
+        ),
+        actionPrompt: '切換「Speculative 解碼」觀察平均 ITL 與總吞吐的同步躍升。',
+        actionDone: step3Done,
+        liveFeedback: `目前平均 ITL = ${sim.avgItlMs.toFixed(1)} ms、總輸出吞吐 ${sim.throughputTokPerSec.toFixed(0)} tok/s，完成 ${sim.completedRequests} 筆請求！`,
+        control: (
+          <SegmentedControl
+            label="Speculative Decoding 開關"
+            value={speculativeEnabled ? 'on' : 'off'}
+            options={[...SPEC_OPTIONS]}
+            onChange={(v) => setSpeculativeEnabled(v === 'on')}
+          />
+        ),
+      },
+    ];
+  }, [sim, schedMode, longPrefill, chunkSize, speculativeEnabled]);
+
+  const activeStep = stepConfigs[stepIndex] ?? stepConfigs[0];
+
+  return (
+    <div className="workbench-grid">
+      <div className="stage-pane">
+        <ModeSwitchBar
+          mode={mode}
+          onChange={setMode}
+          guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
+        />
+
+        <div className="instrument-stage-card">
+          <div className="stage-card-header">
+            <div className="stage-title-row">
+              <CalendarClock size={16} />
+              <h3>
+                GPU 排程步進甘特圖（Slot 0–{sim.visibleSlots - 1}）
+              </h3>
+            </div>
+            <span className="stage-chip mono-num">
+              P99 ITL：{sim.p99ItlMs.toFixed(0)} ms
+            </span>
+          </div>
+
+          {/* Step-by-Step Slot Timeline Matrix */}
+          <div className="timeline-matrix-wrap" aria-label="GPU 排程甘特圖">
+            <div className="timeline-columns">
+              {sim.steps.map((step) => {
+                // Wider visual column when HoL blocking happens!
+                const widthFlex = Math.min(3.5, Math.max(0.85, step.durationMs / 24));
+                return (
+                  <div
+                    key={step.stepIndex}
+                    className={`timeline-step-col ${step.hasHolSpike ? 'is-hol' : ''}`}
+                    style={{ flex: widthFlex }}
+                    title={`Step ${step.stepIndex}: ${step.durationMs.toFixed(0)} ms${step.prefillTokens > 0 ? ` (Prefill ${step.prefillTokens} tok)` : ''}`}
+                  >
+                    {step.slots.map((phase, slotIdx) => (
+                      <div
+                        key={slotIdx}
+                        className={`timeline-cell timeline-cell--${phase}`}
+                      />
+                    ))}
+                    <span className="timeline-step-lbl mono-num">
+                      {step.hasHolSpike ? `${step.durationMs.toFixed(0)}ms!` : step.stepIndex}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="vram-legend-row">
+              <span className="legend-dot legend-dot--prefill">Prefill 算力塊</span>
+              <span className="legend-dot legend-dot--decode">Decode 推進中</span>
+              <span className="legend-dot legend-dot--bubble">Bubble 空等 / 暫停</span>
+              <span className="legend-dot legend-dot--hol">紅框：HoL 阻塞尖刺</span>
+            </div>
+          </div>
+
+          <div className="kpi-grid">
+            <div className="kpi-tile">
+              <span className="kpi-label">總有效輸出吞吐</span>
+              <span className="kpi-value mono-num">
+                {sim.throughputTokPerSec.toFixed(0)} tok/s
+              </span>
+              <span className="kpi-sub mono-num">完成 {sim.completedRequests} 筆請求</span>
+            </div>
+            <div className="kpi-tile">
+              <span className="kpi-label">P99 Decode 卡頓 (ITL)</span>
+              <span
+                className={`kpi-value mono-num ${
+                  sim.p99ItlMs > 80 ? 'text-danger' : 'text-ok'
+                }`}
+              >
+                {sim.p99ItlMs.toFixed(0)} ms
+              </span>
+              <span className="kpi-sub mono-num">平均 {sim.avgItlMs.toFixed(1)} ms</span>
+            </div>
+            <div className="kpi-tile">
+              <span className="kpi-label">GPU 計算槽位忙碌度</span>
+              <span className="kpi-value mono-num">
+                {sim.gpuComputeUtilizationPct.toFixed(0)}%
+              </span>
+              <span className="kpi-sub mono-num">空泡率 {sim.bubbleWastePct.toFixed(0)}%</span>
+            </div>
+            <div className="kpi-tile">
+              <span className="kpi-label">最大單步阻塞峰值</span>
+              <span className="kpi-value mono-num">{sim.holBlockingSpikeMs.toFixed(0)} ms</span>
+              <span className="kpi-sub mono-num">
+                {schedMode === 'chunked-prefill' ? `Chunk=${chunkSize}` : '無切塊上限'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {mode === 'sandbox' && (
+          <div className="control-deck" aria-label="排程實驗控制">
+            <div className="preset-grid">
+              <SegmentedControl
+                label="排程器架構"
+                value={schedMode}
+                options={SCHEDULER_OPTIONS}
+                onChange={setSchedMode}
+              />
+              <SegmentedControl
+                label="Speculative Decoding"
+                value={speculativeEnabled ? 'on' : 'off'}
+                options={[...SPEC_OPTIONS]}
+                onChange={(v) => setSpeculativeEnabled(v === 'on')}
+              />
+            </div>
+            <div className="sliders-grid">
+              <LabSlider
+                id="cb-batch-slots"
+                label="並發槽位數 (max_num_seqs)"
+                value={maxBatchSize}
+                min={3}
+                max={6}
+                step={1}
+                unit="slots"
+                onChange={setMaxBatchSize}
+              />
+              <LabSlider
+                id="cb-long-prefill"
+                label="突發長 Prompt 長度"
+                value={longPrefill}
+                min={512}
+                max={8192}
+                scale="log2"
+                unit="tok"
+                onChange={setLongPrefill}
+              />
+              <LabSlider
+                id="cb-chunk-size"
+                label="--max-num-batched-tokens"
+                value={chunkSize}
+                min={128}
+                max={2048}
+                scale="log2"
+                unit="tok"
+                onChange={setChunkSize}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="story-pane">
+        {mode === 'guided' ? (
+          <GuidedStoryCard
+            stepIndex={stepIndex}
+            totalSteps={stepConfigs.length}
+            stepTitle={activeStep.title}
+            narrative={activeStep.narrative}
+            actionPrompt={activeStep.actionPrompt}
+            actionDone={activeStep.actionDone}
+            liveFeedback={activeStep.liveFeedback}
+            stepControl={activeStep.control}
+            onSelectStep={setStepIndex}
+            onPrev={() => setStepIndex((i) => Math.max(0, i - 1))}
+            onNext={() => {
+              if (stepIndex < stepConfigs.length - 1) {
+                setStepIndex((i) => i + 1);
+              } else {
+                onCompleteGuided();
+                setMode('sandbox');
+              }
+            }}
+            finalCtaLabel="完成導覽，進入自由實驗室"
+          />
+        ) : (
+          <GuidedReadingPane
+            instrument={instrument}
+            completedExperimentIds={completedIds}
+            calibrationPanel={
+              <details className="calibration-details">
+                <summary>實機對照：用 L4 驗證 Chunked Prefill 消滅 ITL 尖刺</summary>
+                <div className="calibration-body">
+                  <ColabRecipeBox instrument="continuous-batching" />
+                </div>
+              </details>
+            }
+          />
+        )}
+      </div>
+    </div>
+  );
+}
