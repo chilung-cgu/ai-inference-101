@@ -251,7 +251,10 @@ export function PagedAttentionInstrument({
                 04 · 實體 KV Pool 配置對照（前 6 條請求代表槽位）
               </span>
               <span className="status-badge balanced mono-num">
-                Paged 利用率 {sim.pagedPhysicalUtilizationPct.toFixed(1)}%
+                實體利用率 {sim.pagedPhysicalUtilizationPct.toFixed(1)}%
+                {enablePrefixCaching && sim.logicalToPhysicalRatio > 1.05
+                  ? ` · 邏輯放大 ${sim.logicalToPhysicalRatio.toFixed(2)}x`
+                  : ''}
               </span>
             </div>
 
@@ -305,7 +308,8 @@ export function PagedAttentionInstrument({
 
                 {enablePrefixCaching && sim.sharedPrefixBlocks > 0 && (
                   <div className="shared-prefix-banner mono-num">
-                    共用前綴實體池：{sim.sharedPrefixBlocks} 塊 Blocks（全場僅存 1 份，{sim.activeRequests} 請求共用）
+                    共用前綴實體池：{sim.sharedPrefixBlocks} 塊 Blocks（實體僅存 1 份，邏輯放大{' '}
+                    {sim.logicalToPhysicalRatio.toFixed(2)}x 由 {sim.activeRequests} 請求共用）
                   </div>
                 )}
 
@@ -349,8 +353,8 @@ export function PagedAttentionInstrument({
                   })}
                 </div>
                 <p className="paged-panel-foot mono-num">
-                  實體配置 {sim.pagedAllocatedBlocks} Blocks（{sim.pagedAllocatedTokens.toLocaleString()} tok）·
-                  尾塊碎片僅 {sim.pagedTailWasteTokens} tok
+                  實存 {sim.physicalUsedTokens.toLocaleString()} / 配置 {sim.pagedAllocatedTokens.toLocaleString()} tok（{sim.pagedAllocatedBlocks} Blocks）· 尾塊碎片{' '}
+                  {sim.pagedTailWasteTokens} tok
                 </p>
               </div>
             </div>

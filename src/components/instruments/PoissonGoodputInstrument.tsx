@@ -18,10 +18,10 @@ interface Props {
   onMarkCompleted: (experimentId: string) => void;
 }
 
-const TRAFFIC_CV_OPTIONS = [
-  { value: '0', label: '均勻發送 (CV^2=0)' },
-  { value: '1', label: 'Poisson 到達 (CV^2=1)' },
-  { value: '2.5', label: '突發暴衝 (CV^2=2.5)' },
+const TRAFFIC_CA_OPTIONS = [
+  { value: '0', label: '均勻到達 (Ca^2=0)' },
+  { value: '1', label: 'Poisson 到達 (Ca^2=1)' },
+  { value: '2.5', label: '突發暴衝 (Ca^2=2.5)' },
 ] as const;
 
 export function PoissonGoodputInstrument({
@@ -106,6 +106,16 @@ export function PoissonGoodputInstrument({
     const step2Done = cvSquared >= 2.0;
     const step3Done = serviceCap !== 12;
 
+    const waitDesc =
+      sim.queueWaitMs !== null
+        ? `平均穩態排隊等待 ${sim.queueWaitMs.toFixed(0)} ms，真實 P95 TTFT 已來到 ${sim.ttftTrueP95Ms.toFixed(0)} ms`
+        : `已超載無穩態（lambda >= mu），30s 暫態 P95 TTFT 發散超過 ${sim.ttftTrueP95Ms.toFixed(0)} ms`;
+
+    const littlesDesc =
+      sim.littlesLawConcurrency !== null && sim.queueWaitMs !== null
+        ? `在到達率 ${arrivalRate.toFixed(1)} req/s 與平均總停留時間 ${((sim.queueWaitMs + sim.meanServiceTimeMs) / 1000).toFixed(2)} s 下，系統穩態平均累積 L = ${sim.littlesLawConcurrency.toFixed(1)} 筆並發請求。`
+        : `目前到達率 ${arrivalRate.toFixed(1)} >= 服務容量 ${serviceCap.toFixed(0)} req/s，系統沒有穩態（佇列持續淨增長 +${sim.backlogGrowthRps.toFixed(1)} req/s），Little’s Law 必須在 lambda < mu 才有有限均值！`;
+
     return [
       {
         title: '步驟 1／4：為什麼到達率才 80%，排隊就開始悄悄積水？',
@@ -113,13 +123,13 @@ export function PoissonGoodputInstrument({
           <p>
             就算平均到達率 <span className="mono-num">lambda</span> 還沒達到系統上限{' '}
             <span className="mono-num">mu = {serviceCap.toFixed(0)} req/s</span>，
-            真實使用者不是軍人齊步走，而是隨機 <strong>Poisson</strong> 湧入：
+            真實使用者不是軍人齊步走，而是隨機 <strong>Poisson（Ca^2 = 1）</strong> 湧入：
             只要幾秒鐘連續來幾筆，前面還沒消化完就得開始排隊。
           </p>
         ),
         actionPrompt: '把「到達率 (lambda)」推到 >= 9 req/s，看紅色排隊曲線如何開始抬頭！',
         actionDone: step0Done,
-        liveFeedback: `目前利用率 rho = ${(sim.rho * 100).toFixed(0)}%（${arrivalRate.toFixed(1)} / ${serviceCap.toFixed(0)} req/s）：平均排隊等待 ${sim.queueWaitMs.toFixed(0)} ms，真實 P95 TTFT 已來到 ${sim.ttftTrueP95Ms.toFixed(0)} ms。`,
+        liveFeedback: `目前利用率 rho = ${(sim.rho * 100).toFixed(0)}%（${arrivalRate.toFixed(1)} / ${serviceCap.toFixed(0)} req/s）：${waitDesc}。`,
         control: (
           <LabSlider
             id="pg-guided-lambda"
@@ -179,29 +189,29 @@ export function PoissonGoodputInstrument({
             漏記所有在門外苦等的時間，做出「延遲完美穩在幾百毫秒」的假報告。
           </p>
         ),
-        actionPrompt: '切換「流量突發度 (CV^2)」為突發暴衝 (2.5)，比較紅色真曲線與綠色假安全線的落差！',
+        actionPrompt: '切換「到達間隔變異 Ca^2」為突發暴衝 (2.5)，比較紅色真曲線與綠色假安全線的落差！',
         actionDone: step2Done,
-        liveFeedback: `目前真實 Open-loop P95 TTFT 高達 ${sim.ttftTrueP95Ms.toFixed(0)} ms，但 Closed-loop 測法只回報 ${sim.ttftOmittedP95Ms.toFixed(0)} ms（嚴重低估 ${(sim.ttftTrueP95Ms - sim.ttftOmittedP95Ms).toFixed(0)} ms）！`,
+        liveFeedback: `以 Kingman G/G/1（Ca^2=${cvSquared}、Cs^2=1）計算，真實 Open-loop P95 TTFT 高達 ${sim.ttftTrueP95Ms.toFixed(0)} ms，但 Closed-loop 測法只回報 ${sim.ttftOmittedP95Ms.toFixed(0)} ms（嚴重低估 ${(sim.ttftTrueP95Ms - sim.ttftOmittedP95Ms).toFixed(0)} ms）！`,
         control: (
           <SegmentedControl
-            label="到達流量突發程度 (CV^2)"
+            label="到達間隔變異 Ca^2（G/G/1 固定 Cs^2=1）"
             value={String(cvSquared)}
-            options={[...TRAFFIC_CV_OPTIONS]}
+            options={[...TRAFFIC_CA_OPTIONS]}
             onChange={(v) => setCvSquared(Number(v))}
           />
         ),
       },
       {
-        title: '步驟 4／4：Little’s Law — 用 L = lambda * W 預警顯存跟著爆',
+        title: '步驟 4／4：Little’s Law — 用 L = lambda * W 預警顯存跟著爆（且只在 lambda < mu 有穩態）',
         narrative: (
           <p>
             排隊塞車不只害體驗超時：根據 <GlossaryTerm id="littles-law">Little’s Law（L = lambda * W）</GlossaryTerm>，
-            只要總停留時間 W 因排隊膨脹 5 倍，系統內同時積壓在途的請求數 L 也會瞬間暴增 5 倍，連帶擠爆 KV Cache 觸發 Preemption！
+            只要總停留時間 W 因排隊膨脹 5 倍，系統內同時積壓在途的請求數 L 也會瞬間暴增 5 倍；而一旦 lambda &gt;= mu，佇列將無限累加而「無穩態」。
           </p>
         ),
-        actionPrompt: '調整下方「GPU 服務上限容量 mu」，觀察 Little’s Law 在途請求數 L 如何即時劇變。',
+        actionPrompt: '調整下方「GPU 服務上限容量 mu」，觀察穩態 L 與超載「無穩態」的臨界切換。',
         actionDone: step3Done,
-        liveFeedback: `在到達率 ${arrivalRate.toFixed(1)} req/s 與平均總停留時間 ${((sim.queueWaitMs + sim.meanServiceTimeMs) / 1000).toFixed(2)} s 下，系統平均累積 L = ${sim.littlesLawConcurrency.toFixed(1)} 筆並發請求佔用排隊與顯存資源。`,
+        liveFeedback: littlesDesc,
         control: (
           <LabSlider
             id="pg-guided-cap"
@@ -250,9 +260,9 @@ export function PoissonGoodputInstrument({
                 06 · Goodput 懸崖 &amp; Coordinated Omission 對照
               </span>
               <span
-                className={`status-badge ${sim.sloPassRatePct < 50 ? 'alert' : sim.rho >= 0.8 ? 'memory' : 'balanced'} mono-num`}
+                className={`status-badge ${!sim.hasSteadyState || sim.sloPassRatePct < 50 ? 'alert' : sim.rho >= 0.8 ? 'memory' : 'balanced'} mono-num`}
               >
-                Goodput {sim.goodputRps.toFixed(1)} req/s
+                {sim.hasSteadyState ? `Goodput ${sim.goodputRps.toFixed(1)} req/s` : '超載無穩態 · Goodput 0'}
               </span>
             </div>
 
@@ -340,10 +350,16 @@ export function PoissonGoodputInstrument({
               </div>
               <div className="kpi-tile">
                 <span className="kpi-label">真實 P95 TTFT</span>
-                <span className={`kpi-value mono-num ${sim.ttftTrueP95Ms > ttftSloMs ? 'text-danger' : 'text-ok'}`}>
-                  {sim.ttftTrueP95Ms.toFixed(0)} ms
+                <span className={`kpi-value mono-num ${sim.ttftTrueP95Ms > ttftSloMs || !sim.hasSteadyState ? 'text-danger' : 'text-ok'}`}>
+                  {sim.hasSteadyState
+                    ? `${sim.ttftTrueP95Ms.toFixed(0)} ms`
+                    : `> ${sim.ttftTrueP95Ms.toFixed(0)} ms`}
                 </span>
-                <span className="kpi-sub mono-num">排隊等待 {sim.queueWaitMs.toFixed(0)} ms</span>
+                <span className="kpi-sub mono-num">
+                  {sim.queueWaitMs !== null
+                    ? `穩態排隊 ${sim.queueWaitMs.toFixed(0)} ms`
+                    : '30s 持續超載暫態推估'}
+                </span>
               </div>
               {showOmittedKpi && (
                 <div className="kpi-tile">
@@ -355,8 +371,18 @@ export function PoissonGoodputInstrument({
               {showLittlesKpi && (
                 <div className="kpi-tile">
                   <span className="kpi-label">Little’s Law (L = lambda*W)</span>
-                  <span className="kpi-value mono-num">{sim.littlesLawConcurrency.toFixed(1)} req</span>
-                  <span className="kpi-sub mono-num">同時佔位在途請求</span>
+                  <span className={`kpi-value mono-num ${sim.hasSteadyState ? '' : 'text-danger'}`}>
+                    {sim.littlesLawConcurrency !== null
+                      ? `${sim.littlesLawConcurrency.toFixed(1)} req`
+                      : '無穩態'}
+                  </span>
+                  <span className="kpi-sub mono-num">
+                    {sim.hasSteadyState
+                      ? '穩態在途平均請求數'
+                      : sim.backlogGrowthRps > 0
+                        ? `佇列每秒淨增 +${sim.backlogGrowthRps.toFixed(1)} req`
+                        : '逼近發散 (rho >= 98%)'}
+                  </span>
                 </div>
               )}
             </div>
@@ -367,9 +393,9 @@ export function PoissonGoodputInstrument({
           <div className="control-deck" aria-label="Goodput 實驗控制">
             <div className="preset-grid">
               <SegmentedControl
-                label="到達流量分佈突發性 (CV^2)"
+                label="到達間隔變異 Ca^2（Kingman G/G/1，固定服務變異 Cs^2=1）"
                 value={String(cvSquared)}
-                options={[...TRAFFIC_CV_OPTIONS]}
+                options={[...TRAFFIC_CA_OPTIONS]}
                 onChange={(v) => setCvSquared(Number(v))}
               />
             </div>

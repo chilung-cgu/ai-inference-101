@@ -42,3 +42,11 @@
   3. `VITE_BASE_PATH=/ai-inference-101/ npm run build`（產出乾淨 `dist/`）
   4. `npm run build:single`（產出離線單檔並驗證內嵌 `<script>` 與 CSP `sha256-...` 雜湊一致）
   5. 推送後確認 GitHub Actions Pages 部署綠燈，且線上首頁與 JS/CSS 資源皆回傳 `HTTP 200 OK`。
+
+## 6. 物理守恆與定義域契約（Physics Invariant Contract）
+
+- **跨欄位守恆必測**：所有純物理模擬器必須在 Vitest 驗證定量守恆式而非只測大小趨勢，例如：
+  - `clusterThroughputTokPerSec === perRequestTokPerSec * effectiveBatchInFlight`（同一時間模型下 TP／PP／DP 不得各自拼公式）。
+  - `physicalUsedTokens + pagedTailWasteTokens === pagedAllocatedTokens`（共用前綴在實體空間只能計入一次）。
+- **無定義域禁靜默夾斷（No Silent Clamping）**：當發生 OOM（`!fitsInVram`）、無穩態超載（`rho >= 0.98`）或分母為零時，物理層必須明確回傳 `null` 或 `hasSteadyState = false`，UI 必須誠實渲染 `N/A` 或 `無穩態`，嚴禁用 `Math.min(100, ...)` 或硬編數字掩蓋無解狀態。
+- **公平比較基準（Shared Workload Trace）**：凡比較排程／分頁演算法優劣的儀器（如 `05 Batching`），所有策略必須執行同一份包含相同 `requestId`、到達時間與總 token 量的追蹤清單，不得為各策略寫死不同工作量。

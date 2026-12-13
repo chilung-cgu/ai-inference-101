@@ -187,4 +187,23 @@ describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => 
     expect(screen.getByText(/判讀正確/)).toBeInTheDocument();
     expect(screen.getByText(/1 \/ 16/)).toBeInTheDocument();
   });
+
+  it('displays N/A on 08 Multi-GPU OOM and 無穩態 on 06 overload instead of fake numbers', () => {
+    // 08 default: 1x L4 + Llama-3-70B BF16 -> VRAM OOM must show N/A (not fake tok/s)
+    window.location.hash = '#instrument=multi-gpu-tp-pp';
+    const { unmount } = render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '自由實驗' }));
+    expect(screen.getAllByText('N/A').length).toBeGreaterThanOrEqual(2);
+    unmount();
+
+    // 06 overload: push lambda = 15 > mu = 12 -> Little's Law must show 無穩態
+    window.location.hash = '#instrument=poisson-goodput';
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '自由實驗' }));
+    fireEvent.change(screen.getByLabelText('到達率 lambda (req/s)'), {
+      target: { value: '15' },
+    });
+    expect(screen.getByText('無穩態')).toBeInTheDocument();
+    expect(screen.getByText(/佇列每秒淨增 \+3\.0 req/)).toBeInTheDocument();
+  });
 });

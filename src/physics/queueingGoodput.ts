@@ -20,14 +20,18 @@ export interface GoodputCurvePoint {
 export interface QueueingGoodputResult {
   arrivalRateRps: number;
   serviceCapacityRps: number;
+  serviceCvSquared: number;
   rho: number;
+  hasSteadyState: boolean;
   isSaturated: boolean;
+  backlogGrowthRps: number;
   meanServiceTimeMs: number;
-  queueWaitMs: number;
+  queueWaitMs: number | null;
+  transientWaitAt30sMs: number;
   ttftTrueP95Ms: number;
   ttftOmittedP95Ms: number;
   tpotP95Ms: number;
-  littlesLawConcurrency: number;
+  littlesLawConcurrency: number | null;
   rawThroughputRps: number;
   sloPassRatePct: number;
   goodputRps: number;
@@ -35,38 +39,52 @@ export interface QueueingGoodputResult {
   curve: GoodputCurvePoint[];
 }
 
+const SERVICE_CV_SQUARED = 1.0; // Exponential-like output length variability (Cs^2 = 1)
+const TRANSIENT_WINDOW_SEC = 30;
+
 function evalPoint(
   lambda: number,
   mu: number,
-  cvSquared: number,
+  arrivalCvSquared: number,
   ttftSloMs: number,
   tpotSloMs: number,
   avgOutputTokens: number,
   closedLoopConcurrency: number,
 ): Omit<GoodputCurvePoint, never> & {
-  queueWaitMs: number;
+  hasSteadyState: boolean;
+  backlogGrowthRps: number;
+  queueWaitMs: number | null;
+  transientWaitAt30sMs: number;
   tpotP95Ms: number;
-  littlesLawConcurrency: number;
+  littlesLawConcurrency: number | null;
   sloPassRatePct: number;
   meanServiceTimeMs: number;
 } {
   const safeMu = Math.max(0.5, mu);
   const safeLambda = Math.max(0.05, lambda);
+  const safeCa2 = Math.max(0, arrivalCvSquared);
   const rho = safeLambda / safeMu;
+  const hasSteadyState = rho < 0.98;
+  const backlogGrowthRps = Math.max(0, safeLambda - safeMu);
   const meanServiceTimeMs = 1000 / safeMu;
   const basePrefillMs = Math.min(180, meanServiceTimeMs * 0.25);
   const baseTpotMs = Math.max(8, (meanServiceTimeMs * 0.75) / Math.max(16, avgOutputTokens / 6));
 
-  // Pollaczek-Khinchine / Kingman M/G/1 queue wait approximation
-  const effectiveRho = Math.min(0.975, Math.max(0.01, rho));
-  const overloadExcessMs = rho > 0.975 ? (rho - 0.975) * 9500 : 0;
-  const queueWaitMs =
-    (effectiveRho / (1 - effectiveRho)) *
-      ((1 + Math.max(0, cvSquared)) / 2) *
-      meanServiceTimeMs +
-    overloadExcessMs;
+  // Kingman G/G/1 steady-state wait approximation: Wq ≈ (rho / (1 - rho)) * ((Ca^2 + Cs^2) / 2) * E[S]
+  const kingmanFactor = (safeCa2 + SERVICE_CV_SQUARED) / 2;
+  const steadyQueueWaitMs = hasSteadyState
+    ? (rho / (1 - rho)) * kingmanFactor * meanServiceTimeMs
+    : null;
 
-  const ttftTrueP95Ms = basePrefillMs + queueWaitMs * 2.15;
+  // For rho >= 0.98 (non-stationary overload), compute a bounded 30s transient fluid + burst delay for chart plotting
+  const edge98WaitMs = (0.98 / 0.02) * kingmanFactor * meanServiceTimeMs;
+  const overloadRateDiff = Math.max(0, safeLambda - 0.98 * safeMu);
+  const transientFluidWaitMs =
+    ((overloadRateDiff * (TRANSIENT_WINDOW_SEC * 0.5)) / safeMu) * 1000;
+  const transientWaitAt30sMs =
+    steadyQueueWaitMs !== null ? steadyQueueWaitMs : edge98WaitMs + transientFluidWaitMs;
+
+  const ttftTrueP95Ms = basePrefillMs + transientWaitAt30sMs * 2.15;
 
   // Closed-loop (Coordinated Omission) benchmark caps outstanding requests to N threads,
   // silently pushing backlog outside the measured timer!
@@ -76,11 +94,20 @@ function evalPoint(
 
   const tpotP95Ms = baseTpotMs * (1 + 0.45 * Math.min(1.6, rho) + Math.max(0, rho - 0.9) * 1.4);
 
-  const totalResidencySec = (queueWaitMs + meanServiceTimeMs) / 1000;
-  const littlesLawConcurrency = safeLambda * totalResidencySec;
+  // Little's Law L = lambda * W applies ONLY when steady state exists (lambda < mu)
+  const littlesLawConcurrency =
+    steadyQueueWaitMs !== null
+      ? safeLambda * ((steadyQueueWaitMs + meanServiceTimeMs) / 1000)
+      : null;
 
-  const ttftPass = 1 / (1 + Math.exp((ttftTrueP95Ms / Math.max(50, ttftSloMs) - 1.35) * 6.5));
-  const tpotPass = 1 / (1 + Math.exp((tpotP95Ms / Math.max(5, tpotSloMs) - 1.35) * 6.5));
+  const ttftPass =
+    rho >= 1.0
+      ? 0
+      : 1 / (1 + Math.exp((ttftTrueP95Ms / Math.max(50, ttftSloMs) - 1.35) * 6.5));
+  const tpotPass =
+    rho >= 1.0
+      ? 0
+      : 1 / (1 + Math.exp((tpotP95Ms / Math.max(5, tpotSloMs) - 1.35) * 6.5));
   const sloPassRatePct = Math.min(100, Math.max(0, ttftPass * tpotPass * 100));
 
   const rawThroughputRps = Math.min(safeLambda, safeMu);
@@ -89,11 +116,14 @@ function evalPoint(
   return {
     arrivalRateRps: safeLambda,
     rho,
+    hasSteadyState,
+    backlogGrowthRps,
     rawThroughputRps,
     goodputRps,
     ttftTrueP95Ms,
     ttftOmittedP95Ms,
-    queueWaitMs,
+    queueWaitMs: steadyQueueWaitMs,
+    transientWaitAt30sMs,
     tpotP95Ms,
     littlesLawConcurrency,
     sloPassRatePct,
@@ -106,13 +136,13 @@ export function simulateQueueingGoodput(
 ): QueueingGoodputResult {
   const mu = Math.max(1, input.serviceCapacityRps);
   const lambda = Math.max(0.2, input.arrivalRateRps);
-  const cv2 = Math.max(0, input.cvSquared);
+  const ca2 = Math.max(0, input.cvSquared);
   const closedN = Math.max(1, Math.round(input.closedLoopConcurrency));
 
   const current = evalPoint(
     lambda,
     mu,
-    cv2,
+    ca2,
     input.ttftSloMs,
     input.tpotSloMs,
     input.avgOutputTokens,
@@ -130,7 +160,7 @@ export function simulateQueueingGoodput(
     const pt = evalPoint(
       l,
       mu,
-      cv2,
+      ca2,
       input.ttftSloMs,
       input.tpotSloMs,
       input.avgOutputTokens,
@@ -153,10 +183,14 @@ export function simulateQueueingGoodput(
   return {
     arrivalRateRps: lambda,
     serviceCapacityRps: mu,
+    serviceCvSquared: SERVICE_CV_SQUARED,
     rho: current.rho,
+    hasSteadyState: current.hasSteadyState,
     isSaturated: current.rho >= 0.95,
+    backlogGrowthRps: current.backlogGrowthRps,
     meanServiceTimeMs: current.meanServiceTimeMs,
     queueWaitMs: current.queueWaitMs,
+    transientWaitAt30sMs: current.transientWaitAt30sMs,
     ttftTrueP95Ms: current.ttftTrueP95Ms,
     ttftOmittedP95Ms: current.ttftOmittedP95Ms,
     tpotP95Ms: current.tpotP95Ms,

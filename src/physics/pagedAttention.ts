@@ -26,6 +26,8 @@ export interface PagedAttentionResult {
   maxModelLen: number;
   activeRequests: number;
   totalActualTokens: number;
+  physicalUsedTokens: number;
+  logicalToPhysicalRatio: number;
   contiguousReservedTokens: number;
   contiguousInternalWasteTokens: number;
   contiguousUtilizationPct: number;
@@ -63,6 +65,7 @@ export function simulatePagedAttention(input: PagedAttentionInput): PagedAttenti
   const sharedPrefixTokensAligned = prefixBlocks * blockSize;
 
   let totalActualTokens = 0;
+  let totalUniqueTokens = 0;
   let unsharedPagedBlocks = 0;
   let totalTailWasteTokens = 0;
   const sampleSlots: PagedSlotSample[] = [];
@@ -78,6 +81,7 @@ export function simulatePagedAttention(input: PagedAttentionInput): PagedAttenti
     const tailWaste = Math.max(0, reqAllocatedTokens - reqTotalTokens);
 
     totalActualTokens += reqTotalTokens;
+    totalUniqueTokens += uniqueTokens;
     unsharedPagedBlocks += reqUniqueBlocks;
     totalTailWasteTokens += tailWaste;
 
@@ -102,8 +106,14 @@ export function simulatePagedAttention(input: PagedAttentionInput): PagedAttenti
 
   const pagedAllocatedBlocks = prefixBlocks + unsharedPagedBlocks;
   const pagedAllocatedTokens = pagedAllocatedBlocks * blockSize;
+
+  // Honest physical utilization counts shared prefix tokens ONCE (exact identity: physicalUsedTokens + totalTailWasteTokens === pagedAllocatedTokens)
+  const physicalUsedTokens = sharedPrefixTokensAligned + totalUniqueTokens;
   const pagedPhysicalUtilizationPct =
-    pagedAllocatedTokens > 0 ? Math.min(100, (totalActualTokens / pagedAllocatedTokens) * 100) : 0;
+    pagedAllocatedTokens > 0 ? (physicalUsedTokens / pagedAllocatedTokens) * 100 : 0;
+  const logicalToPhysicalRatio =
+    pagedAllocatedTokens > 0 ? totalActualTokens / pagedAllocatedTokens : 1;
+
   const pagedMemorySavedVsContiguousPct =
     contiguousReservedTokens > 0
       ? Math.max(0, ((contiguousReservedTokens - pagedAllocatedTokens) / contiguousReservedTokens) * 100)
@@ -149,6 +159,8 @@ export function simulatePagedAttention(input: PagedAttentionInput): PagedAttenti
     maxModelLen,
     activeRequests,
     totalActualTokens,
+    physicalUsedTokens,
+    logicalToPhysicalRatio,
     contiguousReservedTokens,
     contiguousInternalWasteTokens,
     contiguousUtilizationPct,

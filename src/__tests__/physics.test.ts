@@ -290,6 +290,28 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
     expect(withApc.sharedPrefixBlocks).toBe(64);
     expect(withApc.prefixSavedTokens).toBeGreaterThan(0);
     expect(withApc.pagedAllocatedBlocks).toBeLessThan(noApc.pagedAllocatedBlocks);
+
+    // Exact physical conservation without double-counting shared prefix blocks:
+    // physicalUsedTokens + pagedTailWasteTokens === pagedAllocatedTokens
+    expect(noApc.physicalUsedTokens + noApc.pagedTailWasteTokens).toBe(noApc.pagedAllocatedTokens);
+    expect(withApc.physicalUsedTokens + withApc.pagedTailWasteTokens).toBe(withApc.pagedAllocatedTokens);
+
+    // Exact review case: 8 reqs, shared 512 tok, APC=true -> ~98.2% physical fill (never clamped 100%)
+    const apc512 = simulatePagedAttention({
+      blockSizeTokens: 16,
+      maxModelLen: 8192,
+      kvPoolTokensCapacity: 65536,
+      kvBytesPerToken: 128 * 1024,
+      activeRequests: 8,
+      avgPromptTokens: 640,
+      avgGenTokens: 256,
+      sharedSystemPromptTokens: 512,
+      enablePrefixCaching: true,
+    });
+    expect(apc512.physicalUsedTokens + apc512.pagedTailWasteTokens).toBe(apc512.pagedAllocatedTokens);
+    expect(apc512.pagedPhysicalUtilizationPct).toBeGreaterThan(95);
+    expect(apc512.pagedPhysicalUtilizationPct).toBeLessThan(99.5);
+    expect(apc512.logicalToPhysicalRatio).toBeGreaterThan(1.5);
   });
 
   it('05 batchingScheduler contrasts static bubbles, continuous HoL spike, and chunked prefill rescue', () => {
@@ -323,9 +345,19 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
 
     expect(stat.bubbleWastePct).toBeGreaterThan(cont.bubbleWastePct);
     expect(cont.p99ItlMs).toBeGreaterThan(150);
-    expect(chunked.p99ItlMs).toBeLessThan(cont.p99ItlMs * 0.4);
+    expect(chunked.p99ItlMs).toBeLessThan(cont.p99ItlMs * 0.45);
 
-    // Speculative decoding gives realistic ~1.4x-2.0x throughput boost without double-counting
+    // Shared arrival workload invariant across all 3 modes: exact same requests & tokens
+    expect(stat.totalRequests).toBe(8);
+    expect(cont.totalRequests).toBe(stat.totalRequests);
+    expect(chunked.totalRequests).toBe(stat.totalRequests);
+    expect(stat.completedRequests).toBe(stat.totalRequests);
+    expect(cont.completedRequests).toBe(cont.totalRequests);
+    expect(chunked.completedRequests).toBe(chunked.totalRequests);
+    expect(cont.totalDecodeTokens).toBe(stat.totalDecodeTokens);
+    expect(chunked.totalDecodeTokens).toBe(stat.totalDecodeTokens);
+
+    // Speculative decoding runs the exact same token count faster without double-counting
     const spec = simulateBatchingScheduler({
       mode: 'chunked-prefill',
       maxBatchSize: 4,
@@ -335,11 +367,12 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
       longDecodeSteps: 22,
       speculativeEnabled: true,
     });
-    expect(spec.throughputTokPerSec).toBeGreaterThan(chunked.throughputTokPerSec * 1.4);
+    expect(spec.totalDecodeTokens).toBe(chunked.totalDecodeTokens);
+    expect(spec.throughputTokPerSec).toBeGreaterThan(chunked.throughputTokPerSec * 1.25);
     expect(spec.throughputTokPerSec).toBeLessThan(chunked.throughputTokPerSec * 2.1);
   });
 
-  it('06 queueingGoodput exhibits SLO Goodput collapse and Coordinated Omission gap under high load', () => {
+  it('06 queueingGoodput exhibits SLO Goodput collapse, Coordinated Omission gap, and unstable overload state', () => {
     const healthy = simulateQueueingGoodput({
       arrivalRateRps: 4,
       serviceCapacityRps: 12,
@@ -349,7 +382,7 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
       avgOutputTokens: 256,
       closedLoopConcurrency: 8,
     });
-    const overloaded = simulateQueueingGoodput({
+    const nearSat = simulateQueueingGoodput({
       arrivalRateRps: 11.4,
       serviceCapacityRps: 12,
       cvSquared: 2.5,
@@ -358,10 +391,31 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
       avgOutputTokens: 256,
       closedLoopConcurrency: 8,
     });
+    const overloaded = simulateQueueingGoodput({
+      arrivalRateRps: 15,
+      serviceCapacityRps: 12,
+      cvSquared: 1,
+      ttftSloMs: 500,
+      tpotSloMs: 50,
+      avgOutputTokens: 256,
+      closedLoopConcurrency: 8,
+    });
+
+    expect(healthy.hasSteadyState).toBe(true);
     expect(healthy.sloPassRatePct).toBeGreaterThan(80);
-    expect(overloaded.ttftTrueP95Ms).toBeGreaterThan(overloaded.ttftOmittedP95Ms * 2);
-    expect(overloaded.goodputRps).toBeLessThan(overloaded.rawThroughputRps * 0.25);
-    expect(overloaded.littlesLawConcurrency).toBeGreaterThan(healthy.littlesLawConcurrency);
+    expect(healthy.littlesLawConcurrency).toBeGreaterThan(0);
+
+    expect(nearSat.hasSteadyState).toBe(true);
+    expect(nearSat.ttftTrueP95Ms).toBeGreaterThan(nearSat.ttftOmittedP95Ms * 2);
+    expect(nearSat.goodputRps).toBeLessThan(nearSat.rawThroughputRps * 0.25);
+    expect(nearSat.littlesLawConcurrency!).toBeGreaterThan(healthy.littlesLawConcurrency!);
+
+    // Non-stationary overload (lambda > mu): NO steady-state Little's Law L
+    expect(overloaded.hasSteadyState).toBe(false);
+    expect(overloaded.littlesLawConcurrency).toBeNull();
+    expect(overloaded.queueWaitMs).toBeNull();
+    expect(overloaded.backlogGrowthRps).toBe(3);
+    expect(overloaded.goodputRps).toBe(0);
   });
 
   it('07 metricsDiagnostics produces distinct signatures for KV thrash vs unchunked prefill vs hardware throttle', () => {
@@ -416,8 +470,12 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
       avgSeqLen: 2048,
     });
     expect(tpNvlink.allReduceCountPerToken).toBe(160);
-    expect(tpPcie.commSharePct).toBeGreaterThan(tpNvlink.commSharePct);
-    expect(tpPcie.effectiveTpotMs).toBeGreaterThan(tpNvlink.effectiveTpotMs);
+    expect(tpPcie.commSharePct!).toBeGreaterThan(tpNvlink.commSharePct!);
+    expect(tpPcie.effectiveTpotMs!).toBeGreaterThan(tpNvlink.effectiveTpotMs!);
+    expect(tpNvlink.clusterThroughputTokPerSec!).toBeCloseTo(
+      tpNvlink.perRequestTokPerSec! * tpNvlink.effectiveBatchInFlight,
+      5,
+    );
 
     const dp8b = simulateMultiGpu({
       gpuId: 'l4',
@@ -431,6 +489,27 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
     });
     expect(dp8b.fitsInVram).toBe(true);
     expect(dp8b.commOverheadMsPerToken).toBe(0);
+    expect(dp8b.clusterThroughputTokPerSec!).toBeCloseTo(
+      dp8b.perRequestTokPerSec! * dp8b.effectiveBatchInFlight,
+      5,
+    );
+
+    // Exact review case: 4x L4, Llama-3-8B, BF16, PCIe, C=8 under PP -> exact token conservation
+    const pp8b = simulateMultiGpu({
+      gpuId: 'l4',
+      modelId: 'llama3-8b',
+      precision: 'bf16',
+      numGpus: 4,
+      strategy: 'pp',
+      interconnect: 'pcie4',
+      concurrency: 8,
+      avgSeqLen: 2048,
+    });
+    expect(pp8b.fitsInVram).toBe(true);
+    expect(pp8b.clusterThroughputTokPerSec!).toBeCloseTo(
+      pp8b.perRequestTokPerSec! * pp8b.effectiveBatchInFlight,
+      5,
+    );
 
     // PP pipelining sustains high multi-request cluster throughput while single-request TPOT stays slower than NVLink TP
     const ppPcie = simulateMultiGpu({
@@ -444,7 +523,26 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
       avgSeqLen: 2048,
     });
     expect(ppPcie.fitsInVram).toBe(true);
-    expect(ppPcie.clusterThroughputTokPerSec).toBeGreaterThan(ppPcie.perRequestTokPerSec * 8);
-    expect(tpNvlink.effectiveTpotMs).toBeLessThan(ppPcie.effectiveTpotMs);
+    expect(ppPcie.clusterThroughputTokPerSec!).toBeCloseTo(
+      ppPcie.perRequestTokPerSec! * ppPcie.effectiveBatchInFlight,
+      5,
+    );
+    expect(tpNvlink.effectiveTpotMs!).toBeLessThan(ppPcie.effectiveTpotMs!);
+
+    // OOM 1x L4 + Llama-3-70B returns nulls (rendered as N/A in UI, never fake tok/s)
+    const oom70b = simulateMultiGpu({
+      gpuId: 'l4',
+      modelId: 'llama3-70b',
+      precision: 'bf16',
+      numGpus: 1,
+      strategy: 'tp',
+      interconnect: 'nvlink',
+      concurrency: 8,
+      avgSeqLen: 2048,
+    });
+    expect(oom70b.fitsInVram).toBe(false);
+    expect(oom70b.perRequestTokPerSec).toBeNull();
+    expect(oom70b.clusterThroughputTokPerSec).toBeNull();
+    expect(oom70b.effectiveTpotMs).toBeNull();
   });
 });

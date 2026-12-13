@@ -290,12 +290,12 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
       'Closed-loop 壓測會在伺服器變慢時自動減速而隱瞞排隊崩盤；只有 Open-loop Poisson 到達率配對 SLA Goodput 才能找出真實可用承載上限。',
     analogy: '高速公路收費站塞車時，後面車輛不會因為前面沒過關就自動從地球消失；只顧塞車還硬衝，通過率看似沒跌，但每個駕駛都超時抓狂。',
     keyTakeaways: [
-      '親眼看到利用率 rho 靠近 0.85–1.0 時，M/G/1 排隊延遲呈現「曲棍球桿（Hockey-Stick）」指數暴衝。',
+      '親眼看到利用率 rho 靠近 0.85–1.0 時，Kingman G/G/1 排隊延遲呈現「曲棍球桿（Hockey-Stick）」指數暴衝。',
       '對比真實 Open-loop 曲線與隱藏排隊時間的 Closed-loop 假安全曲線（Coordinated Omission）。',
-      '用 Little’s Law（L = lambda * W）反推尖峰期在途請求數，檢查是否早就撐爆顯存池。',
+      '用 Little’s Law（L = lambda * W，限 lambda < mu 穩態）反推尖峰期在途請求數；超載後佇列發散「無穩態」。',
     ],
     deepMathNote:
-      'Kingman 排隊近似式：Wq ≈ (rho / (1 - rho)) * ((1 + CV^2) / 2) * E[S]。當 rho -> 1 時分母趨近 0 導致等待時間無限發散；且突發不均（CV^2 > 1）會把曲棍球桿往左提前引爆。',
+      'Kingman G/G/1 排隊近似式：Wq ≈ (rho / (1 - rho)) * ((Ca^2 + Cs^2) / 2) * E[S]（其中 Ca^2 為到達間隔變異、Cs^2 為服務時間變異）。當 rho -> 1 時沒有穩態，必須在有限時間視窗內觀察暫態積壓。',
     microExperiments: [
       {
         id: 'goodput-collapse',
@@ -305,18 +305,18 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
       },
       {
         id: 'goodput-burst-omission',
-        title: '微實驗 2：拉高流量突發度（CV^2），見證同平均 QPS 仍提早爆倉',
-        actionHint: '把流量波動係數（CV^2）調高至 >= 2.0，對比 Open-loop 真 P95 與 Closed-loop 假安全線',
+        title: '微實驗 2：拉高到達間隔突發度（Ca^2），見證同平均 QPS 仍提早爆倉',
+        actionHint: '把到達間隔變異（Ca^2）調高至 >= 2.0，對比 Open-loop 真 P95 與 Closed-loop 假安全線',
         observeHint: '即使平均 RPS 相同，到達波峰群聚依然把排隊時間推倍翻；而 Closed-loop 測法幾乎完全察覺不到這場延遲災難。',
       },
     ],
     interviewQa: {
       question: '什麼是壓測中的 Coordinated Omission？怎麼用 Little’s Law 快速估算在線並發水位？',
-      formulaLine: 'L = lambda * W  |  Wq ≈ [rho / (1 - rho)] * [(1 + CV^2) / 2] * E[S]',
+      formulaLine: 'L = lambda * W (lambda < mu)  |  Wq ≈ [rho / (1 - rho)] * [(Ca^2 + Cs^2) / 2] * E[S]',
       answerSteps: [
         'Coordinated Omission 指使用固定執行緒迴圈（Closed-loop）發壓：伺服器一變慢、發請求頻率就同步慢下來，排隊積壓完全沒進入客戶端計時器，造成 P99 假像。',
         '真實生產環境必須用 Open-loop（獨立按 Poisson 到達間隔發送）測量，並定義同時符合 TTFT 與 TPOT 門檻的 Goodput 為唯一準則。',
-        '容量規劃時以 Little’s Law：L = lambda * W（含排隊等待 W），直接估出需要預備多少 KV Cache 槽位才不會連帶引起 OOM / Preemption。',
+        '在穩定系統（lambda < mu）下可用 Little’s Law：L = lambda * W（W 必須包含排隊等待）估算佔用的 KV Cache 槽位；若 lambda >= mu 則系統無穩態，佇列會持續淨增長。',
       ],
     },
   },

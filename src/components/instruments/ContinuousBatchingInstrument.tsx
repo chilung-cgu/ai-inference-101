@@ -63,13 +63,13 @@ export function ContinuousBatchingInstrument({
   );
 
   useEffect(() => {
-    if (schedMode === 'continuous' && sim.gpuComputeUtilizationPct >= 75) {
+    if (schedMode === 'continuous' && sim.bubbleWastePct <= 15) {
       onMarkCompleted('batch-kill-bubble');
     }
     if (schedMode === 'chunked-prefill' && longPrefill >= 4096 && chunkSize <= 512) {
       onMarkCompleted('batch-chunked-rescue');
     }
-  }, [schedMode, sim.gpuComputeUtilizationPct, longPrefill, chunkSize, onMarkCompleted]);
+  }, [schedMode, sim.bubbleWastePct, longPrefill, chunkSize, onMarkCompleted]);
 
   const showUtilKpi = mode === 'sandbox' || stepIndex >= 1;
   const showHolKpi = mode === 'sandbox' || stepIndex >= 2;
@@ -120,13 +120,15 @@ export function ContinuousBatchingInstrument({
         title: '步驟 2／4：Iteration-level 排程解放，卻踩到 Prefill 隊頭阻塞',
         narrative: (
           <p>
-            切到 <GlossaryTerm id="continuous-batching">Continuous Batching</GlossaryTerm>，任何人寫完{' '}
-            <code>EOS</code> 下一步就釋出槽位給排隊新客，空泡幾乎消失！但看第 4 步：突然插進一筆{' '}
-            <span className="mono-num">{longPrefill}</span> tok 長文，整組線上 Decode 瞬間被卡凍！這就是{' '}
+            三種排程跑的是完全同一批 <span className="mono-num">{sim.totalRequests}</span> 筆請求（共{' '}
+            <span className="mono-num">{sim.totalDecodeTokens}</span> tokens）。切到{' '}
+            <GlossaryTerm id="continuous-batching">Continuous Batching</GlossaryTerm>，Wave 1 短請求一結束立刻釋出空槽位接手 Wave 2，
+            第 0 槽長輸出不必乾等；但一旦新進的 <span className="mono-num">{longPrefill}</span> tok 長 Prompt 做整包{' '}
+            <code>Prefill</code>，仍在執行的 Decode 槽位瞬間被迫暫停凍結！這就是{' '}
             <GlossaryTerm id="hol-blocking">隊頭阻塞（HoL Blocking）</GlossaryTerm>。
           </p>
         ),
-        actionPrompt: '切換到「Continuous (未切塊)」觀察第 4 步紅色 HoL 卡頓尖刺！',
+        actionPrompt: '切換到「Continuous (未切塊)」觀察 Wave 2 長 Prompt 進場時的紅色 HoL 卡頓尖刺！',
         actionDone: step1Done,
         liveFeedback: `目前空泡已降至 ${sim.bubbleWastePct.toFixed(0)}%、有效利用率 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，但未切塊長 Prefill 造成了 ${sim.holBlockingSpikeMs.toFixed(0)} ms 的單步停頓，把 P99 ITL 拉高到 ${sim.p99ItlMs.toFixed(0)} ms！`,
         control: (

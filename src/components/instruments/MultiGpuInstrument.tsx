@@ -103,15 +103,27 @@ export function MultiGpuInstrument({
   const kpiColClass =
     visibleKpiCount === 2 ? ' two-col' : visibleKpiCount === 3 ? ' three-col' : '';
 
-  const totalBarMs = Math.max(sim.effectiveTpotMs, 0.01);
-  const computeSharePct = (sim.computeMemMsPerToken / totalBarMs) * 100;
-  const commSharePct = (sim.commOverheadMsPerToken / totalBarMs) * 100;
+  const totalBarMs =
+    sim.effectiveTpotMs !== null && sim.effectiveTpotMs > 0 ? sim.effectiveTpotMs : 1;
+  const computeSharePct =
+    sim.computeMemMsPerToken !== null ? (sim.computeMemMsPerToken / totalBarMs) * 100 : 0;
+  const commSharePctBar =
+    sim.commOverheadMsPerToken !== null ? (sim.commOverheadMsPerToken / totalBarMs) * 100 : 0;
 
   const stepConfigs = useMemo(() => {
     const step0Done = sim.fitsInVram;
     const step1Done = interconnect === 'pcie4' && strategy === 'tp' && numGpus >= 4;
     const step2Done = strategy === 'pp';
     const step3Done = strategy === 'dp' && sim.fitsInVram;
+
+    const commMsText =
+      sim.commOverheadMsPerToken !== null ? `${sim.commOverheadMsPerToken.toFixed(2)} ms/tok` : 'N/A';
+    const commPctText = sim.commSharePct !== null ? `${sim.commSharePct.toFixed(0)}%` : 'N/A';
+    const tpotText = sim.effectiveTpotMs !== null ? `${sim.effectiveTpotMs.toFixed(2)} ms` : 'N/A';
+    const clusterText =
+      sim.clusterThroughputTokPerSec !== null
+        ? `${sim.clusterThroughputTokPerSec.toFixed(0)} tok/s`
+        : 'N/A（VRAM 超限）';
 
     return [
       {
@@ -120,13 +132,13 @@ export function MultiGpuInstrument({
           <p>
             Llama-3-70B 光是 <GlossaryTerm id="weights">BF16 權重</GlossaryTerm> 就重達{' '}
             <span className="mono-num">{sim.weightsTotalGiB.toFixed(0)} GiB</span>。單張 24 GB{' '}
-            <span className="mono-num">{sim.gpuName}</span> 會直接紅字 OOM；把卡數切到 8 卡（或套用量化）分攤權重，才能安全啟動並留出空間給{' '}
+            <span className="mono-num">{sim.gpuName}</span> 會直接紅字 OOM（無法執行）；把卡數切到 8 卡（或套用量化）分攤權重，才能安全啟動並留出空間給{' '}
             <GlossaryTerm id="kv-cache">KV Cache</GlossaryTerm>。
           </p>
         ),
         actionPrompt: '把「GPU 卡數」從 1 卡調到 8 卡（或同時開量化），消除單卡 VRAM 超限紅燈！',
         actionDone: step0Done,
-        liveFeedback: `目前配置 ${numGpus} 卡 ${sim.gpuName}（${precision.toUpperCase()}）：總權重 ${sim.weightsTotalGiB.toFixed(1)} GiB，每張卡需負擔 ${sim.weightsPerGpuGiB.toFixed(1)} GiB（${sim.fitsInVram ? '可安全啟動' : 'VRAM 超限！'}）。`,
+        liveFeedback: `目前配置 ${numGpus} 卡 ${sim.gpuName}（${precision.toUpperCase()}）：總權重 ${sim.weightsTotalGiB.toFixed(1)} GiB，每張卡需負擔 ${sim.weightsPerGpuGiB.toFixed(1)} GiB（${sim.fitsInVram ? '可安全啟動' : 'VRAM 超限，速度顯示 N/A'}）。`,
         control: (
           <div className="guided-controls-stack">
             <SegmentedControl
@@ -155,7 +167,9 @@ export function MultiGpuInstrument({
         ),
         actionPrompt: '確保卡數 >= 4 且在 TP 模式下將互連切到「PCIe Gen4 (無 NVLink)」，看橘紅色通訊時間條暴漲！',
         actionDone: step1Done,
-        liveFeedback: `目前每次生成需 ${sim.allReduceCountPerToken} 次 AllReduce，通訊耗時 ${sim.commOverheadMsPerToken.toFixed(2)} ms/tok（佔單步總延遲 ${sim.commSharePct.toFixed(0)}%），單筆 TPOT = ${sim.effectiveTpotMs.toFixed(2)} ms！`,
+        liveFeedback: sim.fitsInVram
+          ? `目前每次生成需 ${sim.allReduceCountPerToken} 次 AllReduce，通訊耗時 ${commMsText}（佔單步總延遲 ${commPctText}），單筆 TPOT = ${tpotText}！`
+          : `目前單卡 VRAM 超限，請先增加卡數或套用量化才能量測通訊延遲。`,
         control: (
           <div className="guided-controls-stack">
             <SegmentedControl
@@ -178,12 +192,14 @@ export function MultiGpuInstrument({
         narrative: (
           <p>
             沒有 NVLink（或跨機器部署）時，把策略改為 <strong>Pipeline Parallelism (PP)</strong>：每卡只管連續幾層、層間只需點對點單向交棒一次，
-            徹底避開 AllReduce 延遲地獄；高併發時多階段可流水線接力撐起叢集吞吐，代價是要承受約 <span className="mono-num">{sim.ppBubbleRatioPct.toFixed(0)}%</span> 的流水線空泡與較慢的單筆延遲。
+            徹底避開 AllReduce 延遲地獄；高併發時多微批次可接力重疊撐起叢集總吞吐（總吞吐＝單請求速度 × 在途並發），但單筆請求仍得走完所有階段因此 TPOT 較慢。
           </p>
         ),
         actionPrompt: '把策略切到「PP (Pipeline Parallel)」，對比通訊佔比、單請求與叢集吞吐的真實權衡。',
         actionDone: step2Done,
-        liveFeedback: `策略 ${strategy.toUpperCase()} 下：通訊只佔 ${sim.commSharePct.toFixed(0)}%（Bubble 佔比 ${sim.ppBubbleRatioPct.toFixed(0)}%），叢集總輸出 ${sim.clusterThroughputTokPerSec.toFixed(0)} tok/s。`,
+        liveFeedback: sim.fitsInVram
+          ? `策略 ${strategy.toUpperCase()} 下：通訊只佔 ${commPctText}（閒置氣泡約 ${sim.ppBubbleRatioPct.toFixed(0)}%），叢集總輸出 ${clusterText}。`
+          : `目前單卡 VRAM 超限（${clusterText}），請先增加卡數或套用量化。`,
         control: (
           <SegmentedControl
             label="切換並行策略"
@@ -247,7 +263,8 @@ export function MultiGpuInstrument({
             guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
           />
           <span className="mono-num" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-            {numGpus}x {sim.gpuName} · {strategy.toUpperCase()} · 通訊 {sim.commSharePct.toFixed(0)}%
+            {numGpus}x {sim.gpuName} · {strategy.toUpperCase()} ·{' '}
+            {sim.commSharePct !== null ? `通訊 ${sim.commSharePct.toFixed(0)}%` : 'VRAM 超限'}
           </span>
         </div>
 
@@ -264,46 +281,65 @@ export function MultiGpuInstrument({
             </div>
 
             {/* Decision Verdict Banner */}
-            <div className={`verdict-banner ${sim.fitsInVram && sim.commSharePct < 30 ? 'is-good' : 'is-warn'}`}>
+            <div
+              className={`verdict-banner ${
+                sim.fitsInVram && sim.commSharePct !== null && sim.commSharePct < 30 ? 'is-good' : 'is-warn'
+              }`}
+            >
               <strong>{sim.verdictTitle}</strong>
               <p>{sim.verdictReason}</p>
             </div>
 
-            {/* Latency Breakdown Bar */}
-            <div className="latency-decomp-wrap">
-              <div className="vram-gauge-meta">
-                <span>
-                  單顆 Token 延遲拆解（TPOT = <strong className="mono-num">{sim.effectiveTpotMs.toFixed(2)} ms</strong>）
-                </span>
-                <span className="mono-num">
-                  通訊佔比 {sim.commSharePct.toFixed(1)}%
-                </span>
-              </div>
-              <div className="vram-bar-track">
-                <div
-                  className="vram-seg vram-seg--kv"
-                  style={{ width: `${computeSharePct}%` }}
-                  title={`計算與讀顯存 ${sim.computeMemMsPerToken.toFixed(2)} ms`}
-                >
-                  {computeSharePct > 18 ? `算/讀 ${sim.computeMemMsPerToken.toFixed(1)}ms` : ''}
+            {/* Latency Breakdown Bar (handles OOM honestly as N/A) */}
+            {sim.fitsInVram &&
+            sim.effectiveTpotMs !== null &&
+            sim.computeMemMsPerToken !== null &&
+            sim.commOverheadMsPerToken !== null &&
+            sim.commSharePct !== null ? (
+              <div className="latency-decomp-wrap">
+                <div className="vram-gauge-meta">
+                  <span>
+                    單顆 Token 延遲拆解（TPOT = <strong className="mono-num">{sim.effectiveTpotMs.toFixed(2)} ms</strong>）
+                  </span>
+                  <span className="mono-num">
+                    通訊佔比 {sim.commSharePct.toFixed(1)}%
+                  </span>
                 </div>
-                <div
-                  className="vram-seg vram-seg--kv-danger"
-                  style={{ width: `${commSharePct}%` }}
-                  title={`卡間通訊開銷 ${sim.commOverheadMsPerToken.toFixed(2)} ms`}
-                >
-                  {commSharePct > 16 ? `通訊 ${sim.commOverheadMsPerToken.toFixed(1)}ms` : ''}
+                <div className="vram-bar-track">
+                  <div
+                    className="vram-seg vram-seg--kv"
+                    style={{ width: `${computeSharePct}%` }}
+                    title={`計算與讀顯存 ${sim.computeMemMsPerToken.toFixed(2)} ms`}
+                  >
+                    {computeSharePct > 18 ? `算/讀 ${sim.computeMemMsPerToken.toFixed(1)}ms` : ''}
+                  </div>
+                  <div
+                    className="vram-seg vram-seg--kv-danger"
+                    style={{ width: `${commSharePctBar}%` }}
+                    title={`卡間通訊開銷 ${sim.commOverheadMsPerToken.toFixed(2)} ms`}
+                  >
+                    {commSharePctBar > 16 ? `通訊 ${sim.commOverheadMsPerToken.toFixed(1)}ms` : ''}
+                  </div>
+                </div>
+                <div className="vram-legend-row">
+                  <span className="legend-dot legend-dot--kv">
+                    計算 / HBM 讀取 <strong className="mono-num">{sim.computeMemMsPerToken.toFixed(2)} ms</strong>
+                  </span>
+                  <span className="legend-dot legend-dot--weights">
+                    跨卡通訊開銷 <strong className="mono-num">{sim.commOverheadMsPerToken.toFixed(2)} ms</strong>
+                  </span>
                 </div>
               </div>
-              <div className="vram-legend-row">
-                <span className="legend-dot legend-dot--kv">
-                  計算 / HBM 讀取 <strong className="mono-num">{sim.computeMemMsPerToken.toFixed(2)} ms</strong>
-                </span>
-                <span className="legend-dot legend-dot--weights">
-                  跨卡通訊開銷 <strong className="mono-num">{sim.commOverheadMsPerToken.toFixed(2)} ms</strong>
-                </span>
+            ) : (
+              <div className="latency-decomp-wrap">
+                <div className="vram-gauge-meta">
+                  <span>
+                    單顆 Token 延遲拆解：<strong className="mono-num text-danger">N/A（單卡 VRAM 超限，無法裝載執行）</strong>
+                  </span>
+                  <span className="mono-num text-danger">缺口或超限請增加卡數 / 量化</span>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className={`kpi-strip${kpiColClass}`}>
               <div className="kpi-tile">
@@ -325,17 +361,25 @@ export function MultiGpuInstrument({
               {showReqSpeedKpi && (
                 <div className="kpi-tile">
                   <span className="kpi-label">單請求生成速度</span>
-                  <span className="kpi-value mono-num">{sim.perRequestTokPerSec.toFixed(1)} tok/s</span>
-                  <span className="kpi-sub mono-num">TPOT {sim.effectiveTpotMs.toFixed(1)} ms</span>
+                  <span className={`kpi-value mono-num ${sim.fitsInVram ? '' : 'text-danger'}`}>
+                    {sim.perRequestTokPerSec !== null ? `${sim.perRequestTokPerSec.toFixed(1)} tok/s` : 'N/A'}
+                  </span>
+                  <span className="kpi-sub mono-num">
+                    {sim.effectiveTpotMs !== null ? `TPOT ${sim.effectiveTpotMs.toFixed(1)} ms` : 'VRAM 超限無法執行'}
+                  </span>
                 </div>
               )}
               {showClusterKpi && (
                 <div className="kpi-tile">
                   <span className="kpi-label">叢集總吞吐估算</span>
-                  <span className="kpi-value mono-num text-ok">
-                    {sim.clusterThroughputTokPerSec.toFixed(0)} tok/s
+                  <span className={`kpi-value mono-num ${sim.fitsInVram ? 'text-ok' : 'text-danger'}`}>
+                    {sim.clusterThroughputTokPerSec !== null
+                      ? `${sim.clusterThroughputTokPerSec.toFixed(0)} tok/s`
+                      : 'N/A'}
                   </span>
-                  <span className="kpi-sub mono-num">總並發 {concurrency} req</span>
+                  <span className="kpi-sub mono-num">
+                    {sim.fitsInVram ? `在途並發 ${sim.effectiveBatchInFlight} req` : '請增加卡數或量化'}
+                  </span>
                 </div>
               )}
             </div>
