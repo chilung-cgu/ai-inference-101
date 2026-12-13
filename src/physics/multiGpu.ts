@@ -72,9 +72,9 @@ export function simulateMultiGpu(input: MultiGpuInput): MultiGpuResult {
 
   // Baseline single-GPU memory-bound decode step time
   const effectiveBwGBs = gpu.memBandwidthGBs * 0.78;
-  const kvActiveGiB =
-    (kvBytesPerToken * input.avgSeqLen * perGpuConc) / (1024 ** 3);
-  const singleGpuStepMs = ((weightsPerGpuGiB + kvActiveGiB) / effectiveBwGBs) * 1000;
+  const gibToGB = 1024 ** 3 / 1e9;
+  const kvActivePerGpuGiB = reqKvGiBPerGpu * perGpuConc;
+  const singleGpuStepMs = (((weightsPerGpuGiB + kvActivePerGpuGiB) * gibToGB) / effectiveBwGBs) * 1000;
 
   // Communication calculation per generated token
   const layers = model.layers;
@@ -84,6 +84,8 @@ export function simulateMultiGpu(input: MultiGpuInput): MultiGpuResult {
   let commOverheadMsPerToken = 0;
   let ppBubbleRatioPct = 0;
   let computeMemMsPerToken = singleGpuStepMs;
+  let ppStageStepMs = singleGpuStepMs;
+  let ppBubbleFraction = 0;
 
   if (gpus === 1) {
     computeMemMsPerToken = singleGpuStepMs;
@@ -93,7 +95,7 @@ export function simulateMultiGpu(input: MultiGpuInput): MultiGpuResult {
     allReduceCountPerToken = 2 * layers;
     const msgMB = (hiddenBytes * Math.min(8, input.concurrency)) / 1e6;
     const ringFactor = (2 * (gpus - 1)) / gpus;
-    const bwCostMs = ((msgMB * ringFactor) / (link.bwGBs * 1e3)) * 1e3;
+    const bwCostMs = (msgMB * ringFactor) / link.bwGBs;
     const latCostMs = (link.latencyUs / 1000) * Math.log2(gpus) * 1.4;
     commOverheadMsPerToken = allReduceCountPerToken * (latCostMs + bwCostMs);
     computeMemMsPerToken = singleGpuStepMs;
@@ -104,10 +106,11 @@ export function simulateMultiGpu(input: MultiGpuInput): MultiGpuResult {
     const p2pHopMs = link.latencyUs / 1000 + p2pMsgMB / link.bwGBs;
     commOverheadMsPerToken = (gpus - 1) * p2pHopMs;
     const microbatches = Math.max(1, Math.min(input.concurrency, gpus * 2));
-    const bubbleFraction = (gpus - 1) / (microbatches + gpus - 1);
-    ppBubbleRatioPct = bubbleFraction * 100;
+    ppBubbleFraction = (gpus - 1) / (microbatches + gpus - 1);
+    ppBubbleRatioPct = ppBubbleFraction * 100;
+    ppStageStepMs = singleGpuStepMs + p2pHopMs;
     // PP keeps total weights/layers across all stages so single-request decode does NOT speed up by gpus!
-    computeMemMsPerToken = singleGpuStepMs * gpus * (1 + bubbleFraction * 0.45);
+    computeMemMsPerToken = singleGpuStepMs * gpus * (1 + ppBubbleFraction * 0.45);
   } else {
     // DP replicas: zero inter-GPU communication per step
     allReduceCountPerToken = 0;
@@ -124,9 +127,11 @@ export function simulateMultiGpu(input: MultiGpuInput): MultiGpuResult {
     input.strategy === 'dp'
       ? input.concurrency
       : Math.min(input.concurrency, 32);
-  const clusterThroughputTokPerSec = fitsInVram
-    ? perRequestTokPerSec * effectiveBatchInFlight
-    : 0;
+  const clusterThroughputTokPerSec = !fitsInVram
+    ? 0
+    : input.strategy === 'pp' && gpus > 1
+      ? (1000 / ppStageStepMs) * (1 - ppBubbleFraction) * effectiveBatchInFlight
+      : perRequestTokPerSec * effectiveBatchInFlight;
 
   let verdictTitle = '配置均衡';
   let verdictReason =

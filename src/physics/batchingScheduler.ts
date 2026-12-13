@@ -55,9 +55,9 @@ export function simulateBatchingScheduler(
   const longPrefill = Math.max(256, Math.round(input.longPrefillTokens));
   const chunkSize = Math.max(128, Math.round(input.prefillChunkSize));
 
-  // Speculative decoding boosts decode progress per step ~1.6x for memory-bound decode
-  const specStepReduction = input.speculativeEnabled ? 0.65 : 1.0;
-  const effectiveDecodeMs = DECODE_BASE_STEP_MS * specStepReduction;
+  // Speculative decoding generates multiple accepted tokens per slightly longer verification step
+  const acceptedTokensPerStep = input.speculativeEnabled ? 2.0 : 1.0;
+  const effectiveDecodeMs = DECODE_BASE_STEP_MS * (input.speculativeEnabled ? 1.12 : 1.0);
 
   const steps: TimelineStep[] = [];
   const decodeItlSamples: number[] = [];
@@ -103,12 +103,12 @@ export function simulateBatchingScheduler(
         }
       }
       totalTimeMs += effectiveDecodeMs;
-      totalDecodeTokens += active * (input.speculativeEnabled ? 1.55 : 1);
+      totalDecodeTokens += active * acceptedTokensPerStep;
       activeSlotCycles += active;
       bubbleSlotCycles += bubble;
       totalSlotCycles += slotsCount;
       for (let a = 0; a < active; a++) {
-        decodeItlSamples.push(effectiveDecodeMs);
+        decodeItlSamples.push(effectiveDecodeMs / acceptedTokensPerStep);
       }
       if (steps.length < 28) {
         steps.push({
@@ -166,7 +166,7 @@ export function simulateBatchingScheduler(
           // Every active decode waiting suffers this ITL spike
           for (let i = 1; i < slotsCount; i++) {
             if (remaining[i] > 0) {
-              decodeItlSamples.push(effectiveDecodeMs + stallMs);
+              decodeItlSamples.push(effectiveDecodeMs / acceptedTokensPerStep + stallMs);
             }
           }
           bubbleSlotCycles += Math.max(0, slotsCount - 1);
@@ -190,7 +190,7 @@ export function simulateBatchingScheduler(
               remaining[i]--;
               activeDecodes++;
               activeSlotCycles += 1;
-              decodeItlSamples.push(stepDurationMs);
+              decodeItlSamples.push(stepDurationMs / acceptedTokensPerStep);
               if (remaining[i] === 0) {
                 completedRequests++;
                 if (spawnedReqs < totalTargetReqs) {
@@ -210,7 +210,7 @@ export function simulateBatchingScheduler(
             remaining[i]--;
             activeDecodes++;
             activeSlotCycles += 1;
-            decodeItlSamples.push(stepDurationMs);
+            decodeItlSamples.push(stepDurationMs / acceptedTokensPerStep);
             if (remaining[i] === 0) {
               completedRequests++;
               if (spawnedReqs < totalTargetReqs) {
@@ -226,7 +226,7 @@ export function simulateBatchingScheduler(
 
       totalSlotCycles += slotsCount;
       totalTimeMs += stepDurationMs;
-      totalDecodeTokens += activeDecodes * (input.speculativeEnabled ? 1.55 : 1);
+      totalDecodeTokens += activeDecodes * acceptedTokensPerStep;
 
       if (steps.length < 28) {
         steps.push({

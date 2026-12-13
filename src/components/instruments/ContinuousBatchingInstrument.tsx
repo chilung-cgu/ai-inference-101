@@ -71,31 +71,49 @@ export function ContinuousBatchingInstrument({
     }
   }, [schedMode, sim.gpuComputeUtilizationPct, longPrefill, chunkSize, onMarkCompleted]);
 
+  const showUtilKpi = mode === 'sandbox' || stepIndex >= 1;
+  const showHolKpi = mode === 'sandbox' || stepIndex >= 2;
+  const visibleKpiCount = 2 + (showUtilKpi ? 1 : 0) + (showHolKpi ? 1 : 0);
+  const kpiColClass =
+    visibleKpiCount === 2 ? ' two-col' : visibleKpiCount === 3 ? ' three-col' : '';
+
   const stepConfigs = useMemo(() => {
-    const step0Done = schedMode === 'static' || sim.bubbleWastePct >= 0;
+    const step0Done = maxBatchSize !== 4 || schedMode !== 'static';
     const step1Done = schedMode === 'continuous' || schedMode === 'chunked-prefill';
     const step2Done = schedMode === 'chunked-prefill' && chunkSize <= 512;
-    const step3Done = speculativeEnabled || schedMode === 'chunked-prefill';
+    const step3Done = speculativeEnabled;
 
     return [
       {
         title: '步驟 1／4：Static Batching 的痛 — 短客人陪最慢長文乾等空轉',
         narrative: (
           <p>
-            早期 <GlossaryTerm id="batch-size">Batch</GlossaryTerm> 必須整批同進同出：第 1 位客人要寫 22 個字，另外 3 位客人第 8 步就講完了，
+            早期 <GlossaryTerm id="batch-size">Batch</GlossaryTerm> 必須整批同進同出：第 1 位客人要寫 22 個字，另外幾位第 8 步就講完了，
             卻被迫佔著灰色「空泡（Bubble）」乾等，讓整張 GPU 算力大量放空。
           </p>
         ),
-        actionPrompt: '先停留在 Static Batching，看看甘特圖右半部滿滿的灰色 Bubble 浪費佔比。',
+        actionPrompt: '調整並發槽位數或觀察 Static Batching 右半部滿滿的灰色 Bubble 浪費佔比。',
         actionDone: step0Done,
-        liveFeedback: `目前 Static Batching 下，排程空泡浪費高達 ${sim.bubbleWastePct.toFixed(0)}%，GPU 有效忙碌率僅 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，整體吞吐 ${sim.throughputTokPerSec.toFixed(0)} tok/s。`,
+        liveFeedback: `目前 Static Batching（${maxBatchSize} slots）下，排程空泡浪費高達 ${sim.bubbleWastePct.toFixed(0)}%，GPU 有效忙碌率僅 ${sim.gpuComputeUtilizationPct.toFixed(0)}%，整體吞吐 ${sim.throughputTokPerSec.toFixed(0)} tok/s。`,
         control: (
-          <SegmentedControl
-            label="排程模式（先體驗 Static）"
-            value={schedMode}
-            options={SCHEDULER_OPTIONS}
-            onChange={setSchedMode}
-          />
+          <div className="guided-controls-stack">
+            <SegmentedControl
+              label="排程模式（先體驗 Static）"
+              value={schedMode}
+              options={SCHEDULER_OPTIONS}
+              onChange={setSchedMode}
+            />
+            <LabSlider
+              id="cb-guided-slots"
+              label="並發槽位數 (max_num_seqs)"
+              value={maxBatchSize}
+              min={3}
+              max={6}
+              step={1}
+              unit="slots"
+              onChange={setMaxBatchSize}
+            />
+          </div>
         ),
       },
       {
@@ -141,7 +159,7 @@ export function ContinuousBatchingInstrument({
             從根本上消除百毫秒級卡頓尖刺。
           </p>
         ),
-        actionPrompt: '切到「Chunked Prefill」並把 Chunk 設為 512 或 256，觀察 P99 ITL 銳減！',
+        actionPrompt: '切到「Chunked Prefill」並把 Chunk 設為 <= 512，觀察 P99 ITL 銳減！',
         actionDone: step2Done,
         liveFeedback: `切換 Chunk=${chunkSize} 後，最大單步延遲被鎖在 ${sim.holBlockingSpikeMs.toFixed(0)} ms，P99 ITL 直接壓低到 ${sim.p99ItlMs.toFixed(0)} ms（平均 ITL ${sim.avgItlMs.toFixed(0)} ms）！`,
         control: (
@@ -166,16 +184,16 @@ export function ContinuousBatchingInstrument({
         ),
       },
       {
-        title: '步驟 4／4：進階加碼 — Speculative Decoding 如何用小草稿加速單步',
+        title: '步驟 4／4：進階加碼 — Speculative Decoding 如何用小草稿加速生成',
         narrative: (
           <p>
             既然 Decode 本質是 <GlossaryTerm id="bandwidth">Memory-bound</GlossaryTerm>、每次搬整包權重只吐 1 顆 token 很浪費，
-            Speculative Decoding 讓小模型一次猜多顆字給大模型同時批改，把單步時間壓得更短、吞吐再上一層！
+            Speculative Decoding 讓小模型一次猜多顆字給大模型同一趟平行批改，單步時間只略增一點卻一次產出多顆 token，使等效 ITL 與吞吐同步飛躍！
           </p>
         ),
-        actionPrompt: '切換「Speculative 解碼」觀察平均 ITL 與總吞吐的同步躍升。',
+        actionPrompt: '開啟「Speculative 解碼」觀察平均等效 ITL 與總吞吐的躍升。',
         actionDone: step3Done,
-        liveFeedback: `目前平均 ITL = ${sim.avgItlMs.toFixed(1)} ms、總輸出吞吐 ${sim.throughputTokPerSec.toFixed(0)} tok/s，完成 ${sim.completedRequests} 筆請求！`,
+        liveFeedback: `目前平均等效 ITL = ${sim.avgItlMs.toFixed(1)} ms、總輸出吞吐 ${sim.throughputTokPerSec.toFixed(0)} tok/s，完成 ${sim.completedRequests} 筆請求！`,
         control: (
           <SegmentedControl
             label="Speculative Decoding 開關"
@@ -186,99 +204,115 @@ export function ContinuousBatchingInstrument({
         ),
       },
     ];
-  }, [sim, schedMode, longPrefill, chunkSize, speculativeEnabled]);
+  }, [sim, maxBatchSize, schedMode, longPrefill, chunkSize, speculativeEnabled]);
 
   const activeStep = stepConfigs[stepIndex] ?? stepConfigs[0];
 
   return (
-    <div className="workbench-grid">
-      <div className="stage-pane">
-        <ModeSwitchBar
-          mode={mode}
-          onChange={setMode}
-          guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
-        />
+    <>
+      <section className="instrument-column">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <ModeSwitchBar
+            mode={mode}
+            onChange={setMode}
+            guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
+          />
+          <span className="mono-num" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+            Slot 0–{sim.visibleSlots - 1} · P99 ITL {sim.p99ItlMs.toFixed(0)} ms
+          </span>
+        </div>
 
-        <div className="instrument-stage-card">
-          <div className="stage-card-header">
-            <div className="stage-title-row">
-              <CalendarClock size={16} />
-              <h3>
-                GPU 排程步進甘特圖（Slot 0–{sim.visibleSlots - 1}）
-              </h3>
-            </div>
-            <span className="stage-chip mono-num">
-              P99 ITL：{sim.p99ItlMs.toFixed(0)} ms
-            </span>
-          </div>
-
-          {/* Step-by-Step Slot Timeline Matrix */}
-          <div className="timeline-matrix-wrap" aria-label="GPU 排程甘特圖">
-            <div className="timeline-columns">
-              {sim.steps.map((step) => {
-                // Wider visual column when HoL blocking happens!
-                const widthFlex = Math.min(3.5, Math.max(0.85, step.durationMs / 24));
-                return (
-                  <div
-                    key={step.stepIndex}
-                    className={`timeline-step-col ${step.hasHolSpike ? 'is-hol' : ''}`}
-                    style={{ flex: widthFlex }}
-                    title={`Step ${step.stepIndex}: ${step.durationMs.toFixed(0)} ms${step.prefillTokens > 0 ? ` (Prefill ${step.prefillTokens} tok)` : ''}`}
-                  >
-                    {step.slots.map((phase, slotIdx) => (
-                      <div
-                        key={slotIdx}
-                        className={`timeline-cell timeline-cell--${phase}`}
-                      />
-                    ))}
-                    <span className="timeline-step-lbl mono-num">
-                      {step.hasHolSpike ? `${step.durationMs.toFixed(0)}ms!` : step.stepIndex}
-                    </span>
-                  </div>
-                );
-              })}
+        <div className="mobile-sticky-stage">
+          <div className="lab-mat">
+            <div className="stage-header-row">
+              <span className="stage-eyebrow">
+                <CalendarClock size={14} />
+                05 · GPU 排程步進甘特圖（Slot 0–{sim.visibleSlots - 1}）
+              </span>
+              <span className={`status-badge ${sim.p99ItlMs > 80 ? 'alert' : 'balanced'} mono-num`}>
+                P99 ITL：{sim.p99ItlMs.toFixed(0)} ms
+              </span>
             </div>
 
-            <div className="vram-legend-row">
-              <span className="legend-dot legend-dot--prefill">Prefill 算力塊</span>
-              <span className="legend-dot legend-dot--decode">Decode 推進中</span>
-              <span className="legend-dot legend-dot--bubble">Bubble 空等 / 暫停</span>
-              <span className="legend-dot legend-dot--hol">紅框：HoL 阻塞尖刺</span>
-            </div>
-          </div>
+            {/* Step-by-Step Slot Timeline Matrix */}
+            <div className="timeline-matrix-wrap" aria-label="GPU 排程甘特圖">
+              <div className="timeline-columns">
+                {sim.steps.map((step) => {
+                  const widthFlex = Math.min(3.5, Math.max(0.85, step.durationMs / 24));
+                  return (
+                    <div
+                      key={step.stepIndex}
+                      className={`timeline-step-col ${step.hasHolSpike ? 'is-hol' : ''}`}
+                      style={{ flex: widthFlex }}
+                      title={`Step ${step.stepIndex}: ${step.durationMs.toFixed(0)} ms${step.prefillTokens > 0 ? ` (Prefill ${step.prefillTokens} tok)` : ''}`}
+                    >
+                      {step.slots.map((phase, slotIdx) => (
+                        <div
+                          key={slotIdx}
+                          className={`timeline-cell timeline-cell--${phase}`}
+                        />
+                      ))}
+                      <span className="timeline-step-lbl mono-num">
+                        {step.hasHolSpike ? `${step.durationMs.toFixed(0)}ms!` : step.stepIndex}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
 
-          <div className="kpi-grid">
-            <div className="kpi-tile">
-              <span className="kpi-label">總有效輸出吞吐</span>
-              <span className="kpi-value mono-num">
-                {sim.throughputTokPerSec.toFixed(0)} tok/s
-              </span>
-              <span className="kpi-sub mono-num">完成 {sim.completedRequests} 筆請求</span>
+              <div className="vram-legend-row">
+                <span className="legend-dot legend-dot--prefill">Prefill 算力塊</span>
+                <span className="legend-dot legend-dot--decode">Decode 推進中</span>
+                <span className="legend-dot legend-dot--bubble">Bubble 空等 / 暫停</span>
+                <span className="legend-dot legend-dot--hol">紅框：HoL 阻塞尖刺</span>
+              </div>
             </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">P99 Decode 卡頓 (ITL)</span>
-              <span
-                className={`kpi-value mono-num ${
-                  sim.p99ItlMs > 80 ? 'text-danger' : 'text-ok'
-                }`}
-              >
-                {sim.p99ItlMs.toFixed(0)} ms
-              </span>
-              <span className="kpi-sub mono-num">平均 {sim.avgItlMs.toFixed(1)} ms</span>
-            </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">GPU 計算槽位忙碌度</span>
-              <span className="kpi-value mono-num">
-                {sim.gpuComputeUtilizationPct.toFixed(0)}%
-              </span>
-              <span className="kpi-sub mono-num">空泡率 {sim.bubbleWastePct.toFixed(0)}%</span>
-            </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">最大單步阻塞峰值</span>
-              <span className="kpi-value mono-num">{sim.holBlockingSpikeMs.toFixed(0)} ms</span>
-              <span className="kpi-sub mono-num">
-                {schedMode === 'chunked-prefill' ? `Chunk=${chunkSize}` : '無切塊上限'}
-              </span>
+
+            <div className={`kpi-strip${kpiColClass}`}>
+              <div className="kpi-tile">
+                <span className="kpi-label">總有效輸出吞吐</span>
+                <span className="kpi-value mono-num">
+                  {sim.throughputTokPerSec.toFixed(0)} tok/s
+                </span>
+                <span className="kpi-sub mono-num">完成 {sim.completedRequests} 筆請求</span>
+              </div>
+              <div className="kpi-tile">
+                <span className="kpi-label">P99 Decode 卡頓 (ITL)</span>
+                <span
+                  className={`kpi-value mono-num ${
+                    sim.p99ItlMs > 80 ? 'text-danger' : 'text-ok'
+                  }`}
+                >
+                  {sim.p99ItlMs.toFixed(0)} ms
+                </span>
+                <span className="kpi-sub mono-num">平均等效 {sim.avgItlMs.toFixed(1)} ms</span>
+              </div>
+              {showUtilKpi && (
+                <div className="kpi-tile">
+                  <span className="kpi-label">GPU 計算槽位忙碌度</span>
+                  <span className="kpi-value mono-num">
+                    {sim.gpuComputeUtilizationPct.toFixed(0)}%
+                  </span>
+                  <span className="kpi-sub mono-num">空泡率 {sim.bubbleWastePct.toFixed(0)}%</span>
+                </div>
+              )}
+              {showHolKpi && (
+                <div className="kpi-tile">
+                  <span className="kpi-label">最大單步阻塞峰值</span>
+                  <span className="kpi-value mono-num">{sim.holBlockingSpikeMs.toFixed(0)} ms</span>
+                  <span className="kpi-sub mono-num">
+                    {schedMode === 'chunked-prefill' ? `Chunk=${chunkSize}` : '無切塊上限'}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -299,7 +333,7 @@ export function ContinuousBatchingInstrument({
                 onChange={(v) => setSpeculativeEnabled(v === 'on')}
               />
             </div>
-            <div className="sliders-grid">
+            <div className="slider-grid">
               <LabSlider
                 id="cb-batch-slots"
                 label="並發槽位數 (max_num_seqs)"
@@ -333,46 +367,41 @@ export function ContinuousBatchingInstrument({
             </div>
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="story-pane">
-        {mode === 'guided' ? (
-          <GuidedStoryCard
-            stepIndex={stepIndex}
-            totalSteps={stepConfigs.length}
-            stepTitle={activeStep.title}
-            narrative={activeStep.narrative}
-            actionPrompt={activeStep.actionPrompt}
-            actionDone={activeStep.actionDone}
-            liveFeedback={activeStep.liveFeedback}
-            stepControl={activeStep.control}
-            onSelectStep={setStepIndex}
-            onPrev={() => setStepIndex((i) => Math.max(0, i - 1))}
-            onNext={() => {
-              if (stepIndex < stepConfigs.length - 1) {
-                setStepIndex((i) => i + 1);
-              } else {
-                onCompleteGuided();
-                setMode('sandbox');
-              }
-            }}
-            finalCtaLabel="完成導覽，進入自由實驗室"
-          />
-        ) : (
-          <GuidedReadingPane
-            instrument={instrument}
-            completedExperimentIds={completedIds}
-            calibrationPanel={
-              <details className="calibration-details">
-                <summary>實機對照：用 L4 驗證 Chunked Prefill 消滅 ITL 尖刺</summary>
-                <div className="calibration-body">
-                  <ColabRecipeBox instrument="continuous-batching" />
-                </div>
-              </details>
+      {mode === 'guided' ? (
+        <GuidedStoryCard
+          stepIndex={stepIndex}
+          totalSteps={stepConfigs.length}
+          stepTitle={activeStep.title}
+          narrative={activeStep.narrative}
+          actionPrompt={activeStep.actionPrompt}
+          actionDone={activeStep.actionDone}
+          liveFeedback={activeStep.liveFeedback}
+          stepControl={activeStep.control}
+          onSelectStep={setStepIndex}
+          onPrev={() => setStepIndex((i) => Math.max(0, i - 1))}
+          onNext={() => {
+            if (stepIndex < stepConfigs.length - 1) {
+              setStepIndex((i) => i + 1);
+            } else {
+              onCompleteGuided();
+              setMode('sandbox');
             }
-          />
-        )}
-      </div>
-    </div>
+          }}
+          finalCtaLabel="完成導覽，進入自由實驗室"
+        />
+      ) : (
+        <GuidedReadingPane
+          instrument={instrument}
+          completedExperimentIds={completedIds}
+          calibrationPanel={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <ColabRecipeBox instrument="continuous-batching" />
+            </div>
+          }
+        />
+      )}
+    </>
   );
 }

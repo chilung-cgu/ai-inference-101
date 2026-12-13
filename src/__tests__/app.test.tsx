@@ -70,8 +70,8 @@ describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => 
     fireEvent.click(screen.getByRole('tab', { name: 'vLLM Stage 6 指令' }));
     expect(screen.getByText(/--random-input-len 512/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /載入 Stage 5 T4 實測/ }));
-    expect(screen.getByText(/實測對照（Stage 5 T4/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /載入範例：llama\.cpp · T4 · C=1/ }));
+    expect(screen.getByText(/實測對照（llama\.cpp · T4 · SmolLM2-135M · C=1/)).toBeInTheDocument();
   });
 
   it('progressively reveals KPIs and SVG layers in 02 Roofline Guided Mode with dynamic compare text', () => {
@@ -107,9 +107,16 @@ describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => 
     expect(screen.getByText(/實機屋頂 236/)).toBeInTheDocument();
     expect(screen.getByText(/規格 82\.6%/)).toBeInTheDocument();
 
-    // Switch to vLLM point calibration mode
-    fireEvent.click(screen.getByRole('button', { name: 'vLLM 真模型點 (tok/s)' }));
-    expect(screen.getByRole('button', { name: /載入 Stage 5 T4 C=4 實測/ })).toBeInTheDocument();
+    // Switch to real-model point calibration mode and verify Stage 5 llama.cpp label
+    fireEvent.click(screen.getByRole('button', { name: '真模型實測點 (tok/s)' }));
+    const loadRealBtn = screen.getByRole('button', {
+      name: /載入範例：llama\.cpp · T4 · C=4 \(861\.15 tok\/s\)/,
+    });
+    expect(loadRealBtn).toBeInTheDocument();
+    expect(screen.getByLabelText('客戶端並發 C（近似 Batch）')).toBeInTheDocument();
+    fireEvent.click(loadRealBtn);
+    expect(screen.getByText(/實測紫色菱形（llama\.cpp · T4 · C=4 · 861\.15 tok\/s）/)).toBeInTheDocument();
+    expect(screen.getByText(/以並發 C=4 近似 Batch 估算 AI/)).toBeInTheDocument();
   });
 
   it('supports Guided + Sandbox transitions across Phase 2 instruments 03 through 08', () => {
@@ -148,10 +155,22 @@ describe('AI Inference 101 v0.2.1 Guided + Glossary + Colab Integration', () => 
 
     for (const c of cases) {
       window.location.hash = c.hash;
-      const { unmount } = render(<App />);
+      const { container, unmount } = render(<App />);
       expect(screen.getByText(c.step1Match)).toBeInTheDocument();
+
+      // Verify canonical 65/35 stage structure without broken workbench-grid wrapper
+      expect(container.querySelector('.workbench-grid')).toBeNull();
+      expect(container.querySelector('section.instrument-column')).not.toBeNull();
+      expect(container.querySelector('.mobile-sticky-stage > .lab-mat')).not.toBeNull();
+      expect(container.querySelector('.lab-mat .kpi-strip')).not.toBeNull();
+
       fireEvent.click(screen.getByRole('button', { name: '自由實驗' }));
       expect(screen.getByLabelText(c.sandboxLabel)).toBeInTheDocument();
+      expect(container.querySelector('.control-deck .slider-grid')).not.toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: /填入我的實測數據/ }));
+      expect(container.querySelector('.colab-recipe-box')).not.toBeNull();
+      expect(container.querySelector('.calibration-details')).toBeNull();
       unmount();
     }
   });

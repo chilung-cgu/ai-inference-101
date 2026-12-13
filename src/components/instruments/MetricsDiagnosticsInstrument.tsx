@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { type MouseEvent, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Stethoscope, XCircle } from 'lucide-react';
 import type { InstrumentSpec } from '../../data/curriculum';
 import {
@@ -44,7 +44,6 @@ export function MetricsDiagnosticsInstrument({
   const [chunkedPrefillEnabled, setChunkedPrefillEnabled] = useState(true);
   const [cursorTimeSec, setCursorTimeSec] = useState(14);
 
-  // Blind Fault Triage state
   const [triageQuizIdx, setTriageQuizIdx] = useState(0);
   const [blindModeActive, setBlindModeActive] = useState(false);
   const [selectedChoice, setSelectedChoice] = useState<FaultScenarioId | null>(null);
@@ -118,9 +117,14 @@ export function MetricsDiagnosticsInstrument({
     }
   }, [blindModeActive, quizIsCorrect, onMarkCompleted]);
 
+  const showTtftKpi = mode === 'sandbox' || stepIndex >= 1;
+  const showTpotKpi = mode === 'sandbox' || stepIndex >= 2;
+  const visibleKpiCount = 2 + (showTtftKpi ? 1 : 0) + (showTpotKpi ? 1 : 0);
+  const kpiColClass =
+    visibleKpiCount === 2 ? ' two-col' : visibleKpiCount === 3 ? ' three-col' : '';
+
   const cursorSample = sim.series[cursorTimeSec] ?? sim.series[0];
 
-  // Build synchronized 4-track sparklines
   const trackW = 540;
   const trackH = 56;
   const padX = 28;
@@ -128,6 +132,14 @@ export function MetricsDiagnosticsInstrument({
   const innerW = trackW - padX - 10;
   const innerH = trackH - padY * 2;
   const xAt = (t: number) => padX + (t / 29) * innerW;
+
+  const handleTrackScrub = (e: MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = (e.clientX - rect.left) / rect.width;
+    const t = Math.max(0, Math.min(29, Math.round(ratio * 29)));
+    setCursorTimeSec(t);
+  };
 
   const makePath = (vals: number[], maxVal: number) =>
     vals
@@ -143,9 +155,9 @@ export function MetricsDiagnosticsInstrument({
   const tpotPath = makePath(sim.series.map((s) => s.tpotP95Ms), 140);
 
   const stepConfigs = useMemo(() => {
-    const step0Done = scenario === 'healthy' || visitedScenarios.size >= 1;
+    const step0Done = cursorTimeSec !== 14;
     const step1Done = visitedScenarios.has('kv-thrash');
-    const step2Done = visitedScenarios.has('prefill-spike');
+    const step2Done = visitedScenarios.has('prefill-spike') && chunkedPrefillEnabled;
     const step3Done = visitedScenarios.has('backend-throttle') || Boolean(completedIds['metrics-blind-triage']);
 
     return [
@@ -155,10 +167,10 @@ export function MetricsDiagnosticsInstrument({
           <p>
             線上警鈴大作時，單看「P99 變慢」無法動手修。要把 vLLM <code>/metrics</code> 的{' '}
             <code>num_requests_waiting</code>、<GlossaryTerm id="kv-cache">gpu_cache_usage_perc</GlossaryTerm>、
-            <GlossaryTerm id="ttft">TTFT</GlossaryTerm> 與 <GlossaryTerm id="tpot">TPOT</GlossaryTerm> 並列時間軸對看，才能 10 秒鎖定元兇！
+            <GlossaryTerm id="ttft">TTFT</GlossaryTerm> 與 <GlossaryTerm id="tpot">TPOT</GlossaryTerm> 並列時間軸對看，也可直接點擊波形任一秒，10 秒鎖定元兇！
           </p>
         ),
-        actionPrompt: '拖曳下方時間游標 (t = 0–29s)，先觀察正常穩態時的基準心跳。',
+        actionPrompt: '拖曳下方時間游標（或直接點擊上方任一條波形圖），觀察同步切片變化。',
         actionDone: step0Done,
         liveFeedback: `t=${cursorTimeSec}s 瞬時切片：waiting=${cursorSample.requestsWaiting} 筆、KV=${cursorSample.kvCacheUsagePct}%、TTFT=${cursorSample.ttftP95Ms} ms、TPOT=${cursorSample.tpotP95Ms} ms、Preemptions=${cursorSample.preemptionsTotal}。`,
         control: (
@@ -183,7 +195,7 @@ export function MetricsDiagnosticsInstrument({
             把已算好的 KV 踢掉重算，造成 TTFT 與 TPOT 雙雙潰堤。
           </p>
         ),
-        actionPrompt: '點選注入「KV 雪崩」故障，看右下角 Preemptions 累加計數與紫色 KV 曲線如何貼頂。',
+        actionPrompt: '點選注入「KV 雪崩」故障，看右上角 Preemptions 累加計數與紫色 KV 曲線如何貼頂。',
         actionDone: step1Done,
         liveFeedback: `目前場景「${activePreset.shortLabel}」：KV 峰值 ${sim.peakKvPct.toFixed(1)}%、累計 Preemptions = ${sim.totalPreemptions} 次、waiting 峰值 ${sim.peakWaiting} 筆。`,
         control: (
@@ -201,10 +213,10 @@ export function MetricsDiagnosticsInstrument({
           <p>
             如果 <code>Preemptions = 0</code>、KV 使用率也只有 ~60%，卻突然在突發時段看到 TTFT 與 TPOT 同步尖刺，
             這幾乎就是沒開 <GlossaryTerm id="chunked-prefill">Chunked Prefill</GlossaryTerm> 導致長 Prompt{' '}
-            <GlossaryTerm id="hol-blocking">HoL 阻塞</GlossaryTerm>！試著開回 Chunked Prefill 立刻見證奇蹟。
+            <GlossaryTerm id="hol-blocking">HoL 阻塞</GlossaryTerm>！開回 Chunked Prefill 立刻見證對 TPOT 的救贖（TTFT 仍高但 Decode 恢復平穩）。
           </p>
         ),
-        actionPrompt: '切換「長 Prefill 阻塞」後，試著把 Chunked Prefill 切回「開啟」，看尖刺瞬間消風！',
+        actionPrompt: '切換「長 Prefill 阻塞」後，將 Chunked Prefill 切回「開啟」，看 TPOT 尖刺瞬間消風！',
         actionDone: step2Done,
         liveFeedback: `當前 Preemptions = ${sim.totalPreemptions}、Peak TTFT = ${sim.peakTtftMs} ms、Peak TPOT = ${sim.peakTpotMs} ms（Chunked Prefill: ${chunkedPrefillEnabled ? '開啟' : '關閉'}）。`,
         control: (
@@ -232,7 +244,7 @@ export function MetricsDiagnosticsInstrument({
             這時擴大 KV 參數完全沒用，真正原因往往是 GPU 過熱降頻、功耗牆限制或 CUDA Graph 未生效。
           </p>
         ),
-        actionPrompt: '切換「硬體降頻」或進入自由實驗室挑戰「盲測故障判讀（Blind Fault Triage）」！',
+        actionPrompt: '點選「硬體降頻」對照波形，再切進自由實驗室挑戰「盲測故障判讀（Blind Fault Triage）」！',
         actionDone: step3Done,
         liveFeedback: `系統診斷建議：${sim.recommendedAction}`,
         control: (
@@ -259,113 +271,135 @@ export function MetricsDiagnosticsInstrument({
   const activeStep = stepConfigs[stepIndex] ?? stepConfigs[0];
 
   return (
-    <div className="workbench-grid">
-      <div className="stage-pane">
-        <ModeSwitchBar
-          mode={mode}
-          onChange={setMode}
-          guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
-        />
+    <>
+      <section className="instrument-column">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <ModeSwitchBar
+            mode={mode}
+            onChange={setMode}
+            guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
+          />
+          <span className="mono-num" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+            t={cursorTimeSec}s · Preemptions={sim.totalPreemptions}
+          </span>
+        </div>
 
-        <div className="instrument-stage-card">
-          <div className="stage-card-header">
-            <div className="stage-title-row">
-              <Stethoscope size={16} />
-              <h3>
-                Prometheus /metrics 四軌同步波形（
+        <div className="mobile-sticky-stage">
+          <div className="lab-mat">
+            <div className="stage-header-row">
+              <span className="stage-eyebrow">
+                <Stethoscope size={14} />
+                07 · Prometheus /metrics 四軌同步波形（
                 {blindModeActive ? '盲測模式・答案隱藏' : activePreset.label}）
-              </h3>
-            </div>
-            <span className={`stage-chip mono-num ${sim.totalPreemptions > 0 ? 'text-danger' : ''}`}>
-              Preemptions: {sim.totalPreemptions}
-            </span>
-          </div>
-
-          {/* Synchronized 4-track charts */}
-          <div className="metrics-tracks-stack">
-            {[
-              {
-                label: '1. vllm:num_requests_waiting',
-                val: `${cursorSample.requestsWaiting} req`,
-                path: waitingPath,
-                cls: 'track-line--waiting',
-              },
-              {
-                label: '2. vllm:gpu_cache_usage_perc',
-                val: `${cursorSample.kvCacheUsagePct.toFixed(1)}%`,
-                path: kvPath,
-                cls: 'track-line--kv',
-              },
-              {
-                label: '3. vllm:time_to_first_token (P95)',
-                val: `${cursorSample.ttftP95Ms} ms`,
-                path: ttftPath,
-                cls: 'track-line--ttft',
-              },
-              {
-                label: '4. vllm:time_per_output_token (P95)',
-                val: `${cursorSample.tpotP95Ms} ms`,
-                path: tpotPath,
-                cls: 'track-line--tpot',
-              },
-            ].map((track) => (
-              <div key={track.label} className="metric-track-box">
-                <div className="metric-track-head">
-                  <code>{track.label}</code>
-                  <strong className="mono-num">
-                    @ t={cursorTimeSec}s: {track.val}
-                  </strong>
-                </div>
-                <svg viewBox={`0 0 ${trackW} ${trackH}`} className="metric-track-svg">
-                  <line
-                    x1={xAt(cursorTimeSec)}
-                    y1={0}
-                    x2={xAt(cursorTimeSec)}
-                    y2={trackH}
-                    className="crosshair-line"
-                  />
-                  <path d={track.path} className={`track-line ${track.cls}`} />
-                </svg>
-              </div>
-            ))}
-          </div>
-
-          <div className="triage-diagnosis-banner">
-            {blindModeActive ? (
-              <p>
-                <strong>盲測排查進行中：</strong>請對照四條曲線與上方 Preemptions 計數，在下方的「盲測故障判讀」選出真實根因！
-              </p>
-            ) : (
-              <p>
-                <strong>現場指標判讀：</strong>
-                {sim.primarySignature} <strong>處置建議：</strong>
-                {sim.recommendedAction}
-              </p>
-            )}
-          </div>
-
-          <div className="kpi-grid">
-            <div className="kpi-tile">
-              <span className="kpi-label">峰值排隊 waiting</span>
-              <span className="kpi-value mono-num">{sim.peakWaiting} req</span>
-              <span className="kpi-sub mono-num">t={cursorTimeSec}s 為 {cursorSample.requestsWaiting}</span>
-            </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">KV 最高水位</span>
-              <span className={`kpi-value mono-num ${sim.peakKvPct > 94 ? 'text-danger' : ''}`}>
-                {sim.peakKvPct.toFixed(1)}%
               </span>
-              <span className="kpi-sub mono-num">累積驅逐 {sim.totalPreemptions} 次</span>
+              <span className={`status-badge ${sim.totalPreemptions > 0 ? 'alert' : 'balanced'} mono-num`}>
+                Preemptions: {sim.totalPreemptions}
+              </span>
             </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">峰值 P95 TTFT</span>
-              <span className="kpi-value mono-num">{sim.peakTtftMs} ms</span>
-              <span className="kpi-sub mono-num">t={cursorTimeSec}s 為 {cursorSample.ttftP95Ms} ms</span>
+
+            {/* Synchronized 4-track charts with click-to-scrub */}
+            <div className="metrics-tracks-stack">
+              {[
+                {
+                  label: '1. vllm:num_requests_waiting',
+                  val: `${cursorSample.requestsWaiting} req`,
+                  path: waitingPath,
+                  cls: 'track-line--waiting',
+                },
+                {
+                  label: '2. vllm:gpu_cache_usage_perc',
+                  val: `${cursorSample.kvCacheUsagePct.toFixed(1)}%`,
+                  path: kvPath,
+                  cls: 'track-line--kv',
+                },
+                {
+                  label: '3. vllm:time_to_first_token (P95)',
+                  val: `${cursorSample.ttftP95Ms} ms`,
+                  path: ttftPath,
+                  cls: 'track-line--ttft',
+                },
+                {
+                  label: '4. vllm:time_per_output_token (P95)',
+                  val: `${cursorSample.tpotP95Ms} ms`,
+                  path: tpotPath,
+                  cls: 'track-line--tpot',
+                },
+              ].map((track) => (
+                <div key={track.label} className="metric-track-box">
+                  <div className="metric-track-head">
+                    <code>{track.label}</code>
+                    <strong className="mono-num">
+                      @ t={cursorTimeSec}s: {track.val}
+                    </strong>
+                  </div>
+                  <svg
+                    viewBox={`0 0 ${trackW} ${trackH}`}
+                    className="metric-track-svg"
+                    style={{ cursor: 'crosshair' }}
+                    onClick={handleTrackScrub}
+                  >
+                    <line
+                      x1={xAt(cursorTimeSec)}
+                      y1={0}
+                      x2={xAt(cursorTimeSec)}
+                      y2={trackH}
+                      className="crosshair-line"
+                    />
+                    <path d={track.path} className={`track-line ${track.cls}`} />
+                  </svg>
+                </div>
+              ))}
             </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">峰值 P95 TPOT</span>
-              <span className="kpi-value mono-num">{sim.peakTpotMs} ms</span>
-              <span className="kpi-sub mono-num">t={cursorTimeSec}s 為 {cursorSample.tpotP95Ms} ms</span>
+
+            <div className="triage-diagnosis-banner">
+              {blindModeActive ? (
+                <p>
+                  <strong>盲測排查進行中：</strong>請對照四條曲線與上方 Preemptions 計數，在下方的「盲測故障判讀」選出真實根因！
+                </p>
+              ) : (
+                <p>
+                  <strong>現場指標判讀：</strong>
+                  {sim.primarySignature} <strong>處置建議：</strong>
+                  {sim.recommendedAction}
+                </p>
+              )}
+            </div>
+
+            <div className={`kpi-strip${kpiColClass}`}>
+              <div className="kpi-tile">
+                <span className="kpi-label">峰值排隊 waiting</span>
+                <span className="kpi-value mono-num">{sim.peakWaiting} req</span>
+                <span className="kpi-sub mono-num">t={cursorTimeSec}s 為 {cursorSample.requestsWaiting}</span>
+              </div>
+              <div className="kpi-tile">
+                <span className="kpi-label">KV 最高水位</span>
+                <span className={`kpi-value mono-num ${sim.peakKvPct > 94 ? 'text-danger' : ''}`}>
+                  {sim.peakKvPct.toFixed(1)}%
+                </span>
+                <span className="kpi-sub mono-num">累積驅逐 {sim.totalPreemptions} 次</span>
+              </div>
+              {showTtftKpi && (
+                <div className="kpi-tile">
+                  <span className="kpi-label">峰值 P95 TTFT</span>
+                  <span className="kpi-value mono-num">{sim.peakTtftMs} ms</span>
+                  <span className="kpi-sub mono-num">t={cursorTimeSec}s 為 {cursorSample.ttftP95Ms} ms</span>
+                </div>
+              )}
+              {showTpotKpi && (
+                <div className="kpi-tile">
+                  <span className="kpi-label">峰值 P95 TPOT</span>
+                  <span className="kpi-value mono-num">{sim.peakTpotMs} ms</span>
+                  <span className="kpi-sub mono-num">t={cursorTimeSec}s 為 {cursorSample.tpotP95Ms} ms</span>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -387,7 +421,7 @@ export function MetricsDiagnosticsInstrument({
               />
             </div>
 
-            <div className="sliders-grid">
+            <div className="slider-grid">
               <LabSlider
                 id="md-cursor"
                 label="同步時間軸檢視游標"
@@ -476,46 +510,41 @@ export function MetricsDiagnosticsInstrument({
             </div>
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="story-pane">
-        {mode === 'guided' ? (
-          <GuidedStoryCard
-            stepIndex={stepIndex}
-            totalSteps={stepConfigs.length}
-            stepTitle={activeStep.title}
-            narrative={activeStep.narrative}
-            actionPrompt={activeStep.actionPrompt}
-            actionDone={activeStep.actionDone}
-            liveFeedback={activeStep.liveFeedback}
-            stepControl={activeStep.control}
-            onSelectStep={setStepIndex}
-            onPrev={() => setStepIndex((i) => Math.max(0, i - 1))}
-            onNext={() => {
-              if (stepIndex < stepConfigs.length - 1) {
-                setStepIndex((i) => i + 1);
-              } else {
-                onCompleteGuided();
-                setMode('sandbox');
-              }
-            }}
-            finalCtaLabel="完成導覽，進入自由實驗與盲測"
-          />
-        ) : (
-          <GuidedReadingPane
-            instrument={instrument}
-            completedExperimentIds={completedIds}
-            calibrationPanel={
-              <details className="calibration-details">
-                <summary>實機對照：Prometheus /metrics 擷取與 nvidia-smi 降頻指令</summary>
-                <div className="calibration-body">
-                  <ColabRecipeBox instrument="metrics-diagnostics" />
-                </div>
-              </details>
+      {mode === 'guided' ? (
+        <GuidedStoryCard
+          stepIndex={stepIndex}
+          totalSteps={stepConfigs.length}
+          stepTitle={activeStep.title}
+          narrative={activeStep.narrative}
+          actionPrompt={activeStep.actionPrompt}
+          actionDone={activeStep.actionDone}
+          liveFeedback={activeStep.liveFeedback}
+          stepControl={activeStep.control}
+          onSelectStep={setStepIndex}
+          onPrev={() => setStepIndex((i) => Math.max(0, i - 1))}
+          onNext={() => {
+            if (stepIndex < stepConfigs.length - 1) {
+              setStepIndex((i) => i + 1);
+            } else {
+              onCompleteGuided();
+              setMode('sandbox');
             }
-          />
-        )}
-      </div>
-    </div>
+          }}
+          finalCtaLabel="完成導覽，進入自由實驗與盲測"
+        />
+      ) : (
+        <GuidedReadingPane
+          instrument={instrument}
+          completedExperimentIds={completedIds}
+          calibrationPanel={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <ColabRecipeBox instrument="metrics-diagnostics" />
+            </div>
+          }
+        />
+      )}
+    </>
   );
 }

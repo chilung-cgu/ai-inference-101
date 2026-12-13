@@ -9,7 +9,7 @@
 
 - **00 · 零基礎 3 分鐘熱身儀**：互動拆解「文字切 Token → 模型權重與 L4 VRAM 水位／量化／ECC／OOM → 算力工廠 vs 頻寬貨車雙碼錶對比」，也可一鍵跳過直達 `01`。
 - **01 · Prefill vs Decode 串流時間軸儀**：雙區段慢動作時間軸、動態物理回饋與 BF16 量化對比，附 `512 MiB` 擊穿 L2 Cache 的 Colab L4 探針與 `vLLM` 指令。
-- **02 · GPU Roofline 算術強度儀**：從單一頻寬斜坡逐步長出算力屋頂、Ridge Point、可拖曳橘色 Decode 圓點、Weights vs KV Cache 搬運佔比條，並支援疊加「**實機有效屋頂紫線（PyTorch 頻寬＋算力，L4 實測 247.7 GB/s · 58.4 TFLOPS）**」與「**vLLM 真模型實測菱形**」。
+- **02 · GPU Roofline 算術強度儀**：從單一頻寬斜坡逐步長出算力屋頂、Ridge Point、可拖曳橘色 Decode 圓點、Weights vs KV Cache 搬運佔比條，並支援疊加「**實機有效屋頂紫線（PyTorch 頻寬＋算力，L4 實測 247.7 GB/s · 58.4 TFLOPS）**」與「**真模型實測菱形（llama.cpp / vLLM）**」。
 - **03 · VRAM 水位與 KV Cache 膨脹儀**：堆疊式 VRAM 水位條即時顯示權重、CUDA 緩衝與 KV Cache 佔比，實作 BF16 / FP8 / INT4 AWQ、FP8 KV Cache 與 GQA 併發權衡。
 - **04 · PagedAttention 虛擬分頁實驗台**：對照傳統連續預留（Contiguous Pre-allocation）與 16-token Block Table 動態分頁配置，互動切換 Automatic Prefix Caching 共享共用系統提示詞區塊。
 - **05 · Continuous Batching 與 Chunked Prefill 排程儀**：步進甘特圖對比 Static Batching 空泡、Unchunked Continuous Batching 的 HoL 阻塞尖刺，以及 `--max-num-batched-tokens` 與 Speculative Decoding 對 P99 ITL 的影響。

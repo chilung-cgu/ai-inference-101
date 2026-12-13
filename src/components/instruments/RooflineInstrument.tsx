@@ -55,7 +55,7 @@ const DEFAULT_RF_CAL: StoredRfCal = {
   hwLabel: '實測 L4 (512 MiB 探針)',
   tokPerSec: 861.15,
   batchSize: 4,
-  label: 'Stage 5 T4 C=4',
+  label: 'llama.cpp · T4 · C=4 · 861.15 tok/s',
 };
 
 function loadStoredRfCal(): StoredRfCal {
@@ -1047,7 +1047,8 @@ export function RooflineInstrument({
               >
                 <span className="mono-num" style={{ fontWeight: 700, color: 'var(--accent-cal)' }}>
                   實測紫色菱形（{cal.label}）：{calEval.achievedTflops.toFixed(2)} /{' '}
-                  {calEval.ceilingTflops.toFixed(2)} TFLOPS（{calEval.efficiencyPct.toFixed(1)}%）
+                  {calEval.ceilingTflops.toFixed(2)} TFLOPS（{calEval.efficiencyPct.toFixed(1)}%，以並發 C=
+                  {cal.batchSize} 近似 Batch 估算 AI）
                 </span>
                 {' — '}
                 <span>{calEval.diagnosisText}</span>
@@ -1196,7 +1197,7 @@ export function RooflineInstrument({
                 value={cal.calMode}
                 options={[
                   { value: 'hw-roof', label: '實機有效屋頂 (PyTorch)' },
-                  { value: 'vllm-point', label: 'vLLM 真模型點 (tok/s)' },
+                  { value: 'vllm-point', label: '真模型實測點 (tok/s)' },
                 ]}
                 onChange={(next) => setCal((prev) => ({ ...prev, calMode: next }))}
               />
@@ -1276,7 +1277,7 @@ export function RooflineInstrument({
               ) : (
                 <>
                   <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                    填入 vLLM 實測輸出吞吐量（tokens/s）與並發數，在 Roofline 圖上畫出紫色實測菱形並算出硬體效率。
+                    填入真模型引擎（如 llama.cpp / vLLM）實測到的「整輪請求總輸出吞吐量（tok/s）」與並發數，在 Roofline 圖上畫出紫色實測菱形並估算硬體效率。註：預設範例來自 Stage 5 llama.cpp（T4, SmolLM2-135M），861.15 tok/s 為整輪請求的總輸出吞吐量，C=4 是客戶端同時在途並發數，並非實測的 GPU micro-batch size，此處用來近似估算算術強度。
                   </div>
                   <div className="btn-row">
                     <button
@@ -1294,12 +1295,12 @@ export function RooflineInstrument({
                           calMode: 'vllm-point',
                           tokPerSec: 861.15,
                           batchSize: 4,
-                          label: 'Stage 5 T4 C=4',
+                          label: 'llama.cpp · T4 · C=4 · 861.15 tok/s',
                         }));
                       }}
                     >
                       <Sparkles size={13} />
-                      <span>載入 Stage 5 T4 C=4 實測</span>
+                      <span>載入範例：llama.cpp · T4 · C=4 (861.15 tok/s)</span>
                     </button>
                     <button
                       type="button"
@@ -1311,7 +1312,7 @@ export function RooflineInstrument({
                   </div>
                   <div className="cal-grid">
                     <label className="cal-field">
-                      <span>實測吞吐 (tok/s)</span>
+                      <span>整輪總輸出吞吐 (tok/s)</span>
                       <input
                         type="number"
                         step="0.1"
@@ -1329,7 +1330,7 @@ export function RooflineInstrument({
                       />
                     </label>
                     <label className="cal-field">
-                      <span>實測 Batch Size</span>
+                      <span>客戶端並發 C（近似 Batch）</span>
                       <input
                         type="number"
                         step="1"

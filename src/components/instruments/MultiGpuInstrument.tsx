@@ -60,7 +60,7 @@ export function MultiGpuInstrument({
   const [gpuId, setGpuId] = useState<GpuId>('l4');
   const [modelId, setModelId] = useState<ModelId>('llama3-70b');
   const [precision, setPrecision] = useState<PrecisionId>('bf16');
-  const [numGpus, setNumGpus] = useState<1 | 2 | 4 | 8>(8);
+  const [numGpus, setNumGpus] = useState<1 | 2 | 4 | 8>(1);
   const [strategy, setStrategy] = useState<ParallelStrategy>('tp');
   const [interconnect, setInterconnect] = useState<InterconnectId>('nvlink');
   const [concurrency, setConcurrency] = useState(8);
@@ -97,28 +97,34 @@ export function MultiGpuInstrument({
     }
   }, [modelId, strategy, numGpus, interconnect, sim.fitsInVram, onMarkCompleted]);
 
+  const showReqSpeedKpi = mode === 'sandbox' || stepIndex >= 1;
+  const showClusterKpi = mode === 'sandbox' || stepIndex >= 2;
+  const visibleKpiCount = 2 + (showReqSpeedKpi ? 1 : 0) + (showClusterKpi ? 1 : 0);
+  const kpiColClass =
+    visibleKpiCount === 2 ? ' two-col' : visibleKpiCount === 3 ? ' three-col' : '';
+
   const totalBarMs = Math.max(sim.effectiveTpotMs, 0.01);
   const computeSharePct = (sim.computeMemMsPerToken / totalBarMs) * 100;
   const commSharePct = (sim.commOverheadMsPerToken / totalBarMs) * 100;
 
   const stepConfigs = useMemo(() => {
-    const step0Done = sim.fitsInVram || numGpus === 8;
-    const step1Done = interconnect === 'pcie4' && strategy === 'tp';
+    const step0Done = sim.fitsInVram;
+    const step1Done = interconnect === 'pcie4' && strategy === 'tp' && numGpus >= 4;
     const step2Done = strategy === 'pp';
-    const step3Done = strategy === 'dp' || precision !== 'bf16';
+    const step3Done = strategy === 'dp' && sim.fitsInVram;
 
     return [
       {
-        title: '步驟 1／4：為什麼 70B 非得多卡不可？先算每張卡能不能放進權重',
+        title: '步驟 1／4：為什麼 70B 非得多卡不可？先體驗單卡 OOM 再拉到 8 卡',
         narrative: (
           <p>
             Llama-3-70B 光是 <GlossaryTerm id="weights">BF16 權重</GlossaryTerm> 就重達{' '}
             <span className="mono-num">{sim.weightsTotalGiB.toFixed(0)} GiB</span>。單張 24 GB{' '}
-            <span className="mono-num">{sim.gpuName}</span> 根本裝不進；唯有切進 4–8 張卡分攤權重，才能安全啟動並留出空間給{' '}
+            <span className="mono-num">{sim.gpuName}</span> 會直接紅字 OOM；把卡數切到 8 卡（或套用量化）分攤權重，才能安全啟動並留出空間給{' '}
             <GlossaryTerm id="kv-cache">KV Cache</GlossaryTerm>。
           </p>
         ),
-        actionPrompt: '試著調整卡數（1 -> 4 -> 8 卡），觀察何時從 OOM 變成「每卡成功裝載」。',
+        actionPrompt: '把「GPU 卡數」從 1 卡調到 8 卡（或同時開量化），消除單卡 VRAM 超限紅燈！',
         actionDone: step0Done,
         liveFeedback: `目前配置 ${numGpus} 卡 ${sim.gpuName}（${precision.toUpperCase()}）：總權重 ${sim.weightsTotalGiB.toFixed(1)} GiB，每張卡需負擔 ${sim.weightsPerGpuGiB.toFixed(1)} GiB（${sim.fitsInVram ? '可安全啟動' : 'VRAM 超限！'}）。`,
         control: (
@@ -142,12 +148,12 @@ export function MultiGpuInstrument({
         title: '步驟 2／4：無 NVLink 硬開 TP？掉進 160 次 AllReduce 的通訊牆！',
         narrative: (
           <p>
-            <GlossaryTerm id="tp-vs-pp">Tensor Parallelism (TP)</GlossaryTerm> 雖然能讓 8 張卡同步算同一層來壓低單筆延遲，
+            <GlossaryTerm id="tp-vs-pp">Tensor Parallelism (TP)</GlossaryTerm> 雖然能讓多張卡同步算同一層來壓低單筆延遲，
             代價是每生成「1 顆 token」就得做 <span className="mono-num">{sim.allReduceCountPerToken}</span> 次阻塞式{' '}
             <GlossaryTerm id="allreduce">AllReduce</GlossaryTerm>。一旦離開 NVLink 掉到一般 PCIe，通訊延遲就會反客為主！
           </p>
         ),
-        actionPrompt: '在 TP 模式下將互連環境切到「PCIe Gen4 (無 NVLink)」，看橘紅色通訊時間條瞬間暴漲！',
+        actionPrompt: '確保卡數 >= 4 且在 TP 模式下將互連切到「PCIe Gen4 (無 NVLink)」，看橘紅色通訊時間條暴漲！',
         actionDone: step1Done,
         liveFeedback: `目前每次生成需 ${sim.allReduceCountPerToken} 次 AllReduce，通訊耗時 ${sim.commOverheadMsPerToken.toFixed(2)} ms/tok（佔單步總延遲 ${sim.commSharePct.toFixed(0)}%），單筆 TPOT = ${sim.effectiveTpotMs.toFixed(2)} ms！`,
         control: (
@@ -172,10 +178,10 @@ export function MultiGpuInstrument({
         narrative: (
           <p>
             沒有 NVLink（或跨機器部署）時，把策略改為 <strong>Pipeline Parallelism (PP)</strong>：每卡只管連續幾層、層間只需點對點單向交棒一次，
-            徹底避開 AllReduce 延遲地獄；代價是要承受約 <span className="mono-num">{sim.ppBubbleRatioPct.toFixed(0)}%</span> 的流水線空泡，且單筆延遲比 NVLink TP 慢。
+            徹底避開 AllReduce 延遲地獄；高併發時多階段可流水線接力撐起叢集吞吐，代價是要承受約 <span className="mono-num">{sim.ppBubbleRatioPct.toFixed(0)}%</span> 的流水線空泡與較慢的單筆延遲。
           </p>
         ),
-        actionPrompt: '把策略切到「PP (Pipeline Parallel)」，對比通訊佔比與 TPOT 的真實權衡。',
+        actionPrompt: '把策略切到「PP (Pipeline Parallel)」，對比通訊佔比、單請求與叢集吞吐的真實權衡。',
         actionDone: step2Done,
         liveFeedback: `策略 ${strategy.toUpperCase()} 下：通訊只佔 ${sim.commSharePct.toFixed(0)}%（Bubble 佔比 ${sim.ppBubbleRatioPct.toFixed(0)}%），叢集總輸出 ${sim.clusterThroughputTokPerSec.toFixed(0)} tok/s。`,
         control: (
@@ -191,11 +197,11 @@ export function MultiGpuInstrument({
         title: '步驟 4／4：黃金結論 — 單卡裝得下就選 DP，別盲目亂拆 TP',
         narrative: (
           <p>
-            如果是 Llama-3-8B（INT4 只佔 4 GiB，BF16 佔 15 GiB），單張 L4 本來就塞得下！此時用 4 張卡跑{' '}
-            <strong>DP（Data Parallel 4 個獨立副本）</strong> 完全零通訊損耗，總吞吐幾乎完美放大 4 倍！
+            如果是 Llama-3-8B（INT4 只佔 4 GiB，BF16 佔 15 GiB），單張 L4 本來就塞得下！此時用多張卡跑{' '}
+            <strong>DP（Data Parallel 獨立副本）</strong> 完全零通訊損耗，總吞吐幾乎完美隨卡數線性放大！
           </p>
         ),
-        actionPrompt: '把模型切回 Llama-3-8B 並選「DP (多副本 Data)」，體驗零通訊損耗的線性擴展。',
+        actionPrompt: '把模型切到 Llama-3-8B 並選「DP (多副本 Data)」，體驗零通訊損耗的線性擴展。',
         actionDone: step3Done,
         liveFeedback: `${sim.verdictTitle}：${sim.verdictReason}`,
         control: (
@@ -224,95 +230,114 @@ export function MultiGpuInstrument({
   const activeStep = stepConfigs[stepIndex] ?? stepConfigs[0];
 
   return (
-    <div className="workbench-grid">
-      <div className="stage-pane">
-        <ModeSwitchBar
-          mode={mode}
-          onChange={setMode}
-          guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
-        />
+    <>
+      <section className="instrument-column">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <ModeSwitchBar
+            mode={mode}
+            onChange={setMode}
+            guidedStepLabel={`${stepIndex + 1} / ${stepConfigs.length}${guidedCompleted ? ' ✓' : ''}`}
+          />
+          <span className="mono-num" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+            {numGpus}x {sim.gpuName} · {strategy.toUpperCase()} · 通訊 {sim.commSharePct.toFixed(0)}%
+          </span>
+        </div>
 
-        <div className="instrument-stage-card">
-          <div className="stage-card-header">
-            <div className="stage-title-row">
-              <Network size={16} />
-              <h3>
-                多卡並行決策面板：<span className="mono-num">{numGpus}x {sim.gpuName}</span>
-              </h3>
-            </div>
-            <span className={`stage-chip ${sim.fitsInVram ? 'text-ok' : 'text-danger'}`}>
-              {sim.fitsInVram ? 'VRAM 合法可啟動' : '單卡 VRAM 超限'}
-            </span>
-          </div>
-
-          {/* Decision Verdict Banner */}
-          <div className={`verdict-banner ${sim.fitsInVram && sim.commSharePct < 30 ? 'is-good' : 'is-warn'}`}>
-            <strong>{sim.verdictTitle}</strong>
-            <p>{sim.verdictReason}</p>
-          </div>
-
-          {/* Latency Breakdown Bar: Compute/Mem vs Inter-GPU Comm */}
-          <div className="latency-decomp-wrap">
-            <div className="vram-gauge-meta">
-              <span>單顆 Token 延遲拆解（TPOT = <strong className="mono-num">{sim.effectiveTpotMs.toFixed(2)} ms</strong>）</span>
-              <span className="mono-num">
-                通訊佔比 {sim.commSharePct.toFixed(1)}%
+        <div className="mobile-sticky-stage">
+          <div className="lab-mat">
+            <div className="stage-header-row">
+              <span className="stage-eyebrow">
+                <Network size={14} />
+                08 · 多卡並行決策面板：{numGpus}x {sim.gpuName}
+              </span>
+              <span className={`status-badge ${sim.fitsInVram ? 'balanced' : 'alert'}`}>
+                {sim.fitsInVram ? 'VRAM 合法可啟動' : '單卡 VRAM 超限'}
               </span>
             </div>
-            <div className="vram-bar-track">
-              <div
-                className="vram-seg vram-seg--kv"
-                style={{ width: `${computeSharePct}%` }}
-                title={`計算與讀顯存 ${sim.computeMemMsPerToken.toFixed(2)} ms`}
-              >
-                {computeSharePct > 18 ? `算/讀 ${sim.computeMemMsPerToken.toFixed(1)}ms` : ''}
+
+            {/* Decision Verdict Banner */}
+            <div className={`verdict-banner ${sim.fitsInVram && sim.commSharePct < 30 ? 'is-good' : 'is-warn'}`}>
+              <strong>{sim.verdictTitle}</strong>
+              <p>{sim.verdictReason}</p>
+            </div>
+
+            {/* Latency Breakdown Bar */}
+            <div className="latency-decomp-wrap">
+              <div className="vram-gauge-meta">
+                <span>
+                  單顆 Token 延遲拆解（TPOT = <strong className="mono-num">{sim.effectiveTpotMs.toFixed(2)} ms</strong>）
+                </span>
+                <span className="mono-num">
+                  通訊佔比 {sim.commSharePct.toFixed(1)}%
+                </span>
               </div>
-              <div
-                className="vram-seg vram-seg--kv-danger"
-                style={{ width: `${commSharePct}%` }}
-                title={`卡間通訊開銷 ${sim.commOverheadMsPerToken.toFixed(2)} ms`}
-              >
-                {commSharePct > 16 ? `通訊 ${sim.commOverheadMsPerToken.toFixed(1)}ms` : ''}
+              <div className="vram-bar-track">
+                <div
+                  className="vram-seg vram-seg--kv"
+                  style={{ width: `${computeSharePct}%` }}
+                  title={`計算與讀顯存 ${sim.computeMemMsPerToken.toFixed(2)} ms`}
+                >
+                  {computeSharePct > 18 ? `算/讀 ${sim.computeMemMsPerToken.toFixed(1)}ms` : ''}
+                </div>
+                <div
+                  className="vram-seg vram-seg--kv-danger"
+                  style={{ width: `${commSharePct}%` }}
+                  title={`卡間通訊開銷 ${sim.commOverheadMsPerToken.toFixed(2)} ms`}
+                >
+                  {commSharePct > 16 ? `通訊 ${sim.commOverheadMsPerToken.toFixed(1)}ms` : ''}
+                </div>
+              </div>
+              <div className="vram-legend-row">
+                <span className="legend-dot legend-dot--kv">
+                  計算 / HBM 讀取 <strong className="mono-num">{sim.computeMemMsPerToken.toFixed(2)} ms</strong>
+                </span>
+                <span className="legend-dot legend-dot--weights">
+                  跨卡通訊開銷 <strong className="mono-num">{sim.commOverheadMsPerToken.toFixed(2)} ms</strong>
+                </span>
               </div>
             </div>
-            <div className="vram-legend-row">
-              <span className="legend-dot legend-dot--kv">
-                計算 / HBM 讀取 <strong className="mono-num">{sim.computeMemMsPerToken.toFixed(2)} ms</strong>
-              </span>
-              <span className="legend-dot legend-dot--weights">
-                跨卡通訊開銷 <strong className="mono-num">{sim.commOverheadMsPerToken.toFixed(2)} ms</strong>
-              </span>
-            </div>
-          </div>
 
-          <div className="kpi-grid">
-            <div className="kpi-tile">
-              <span className="kpi-label">單卡權重負載</span>
-              <span className={`kpi-value mono-num ${sim.fitsInVram ? '' : 'text-danger'}`}>
-                {sim.weightsPerGpuGiB.toFixed(1)} GiB
-              </span>
-              <span className="kpi-sub mono-num">
-                卡上限 {sim.usableVramPerGpuGiB.toFixed(1)} GiB
-              </span>
-            </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">每 token 同步次數</span>
-              <span className="kpi-value mono-num">{sim.allReduceCountPerToken} 次</span>
-              <span className="kpi-sub mono-num">
-                {strategy === 'tp' ? '每層 2 次 AllReduce' : strategy === 'pp' ? '僅階段交界 P2P' : '零卡間通訊'}
-              </span>
-            </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">單請求生成速度</span>
-              <span className="kpi-value mono-num">{sim.perRequestTokPerSec.toFixed(1)} tok/s</span>
-              <span className="kpi-sub mono-num">TPOT {sim.effectiveTpotMs.toFixed(1)} ms</span>
-            </div>
-            <div className="kpi-tile">
-              <span className="kpi-label">叢集總吞吐估算</span>
-              <span className="kpi-value mono-num text-ok">
-                {sim.clusterThroughputTokPerSec.toFixed(0)} tok/s
-              </span>
-              <span className="kpi-sub mono-num">總並發 {concurrency} req</span>
+            <div className={`kpi-strip${kpiColClass}`}>
+              <div className="kpi-tile">
+                <span className="kpi-label">單卡權重負載</span>
+                <span className={`kpi-value mono-num ${sim.fitsInVram ? '' : 'text-danger'}`}>
+                  {sim.weightsPerGpuGiB.toFixed(1)} GiB
+                </span>
+                <span className="kpi-sub mono-num">
+                  卡上限 {sim.usableVramPerGpuGiB.toFixed(1)} GiB
+                </span>
+              </div>
+              <div className="kpi-tile">
+                <span className="kpi-label">每 token 同步次數</span>
+                <span className="kpi-value mono-num">{sim.allReduceCountPerToken} 次</span>
+                <span className="kpi-sub mono-num">
+                  {strategy === 'tp' ? '每層 2 次 AllReduce' : strategy === 'pp' ? '僅階段交界 P2P' : '零卡間通訊'}
+                </span>
+              </div>
+              {showReqSpeedKpi && (
+                <div className="kpi-tile">
+                  <span className="kpi-label">單請求生成速度</span>
+                  <span className="kpi-value mono-num">{sim.perRequestTokPerSec.toFixed(1)} tok/s</span>
+                  <span className="kpi-sub mono-num">TPOT {sim.effectiveTpotMs.toFixed(1)} ms</span>
+                </div>
+              )}
+              {showClusterKpi && (
+                <div className="kpi-tile">
+                  <span className="kpi-label">叢集總吞吐估算</span>
+                  <span className="kpi-value mono-num text-ok">
+                    {sim.clusterThroughputTokPerSec.toFixed(0)} tok/s
+                  </span>
+                  <span className="kpi-sub mono-num">總並發 {concurrency} req</span>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -361,7 +386,7 @@ export function MultiGpuInstrument({
               />
             </div>
 
-            <div className="sliders-grid">
+            <div className="slider-grid">
               <LabSlider
                 id="mg-conc"
                 label="叢集在線並發數 (Concurrency)"
@@ -375,46 +400,41 @@ export function MultiGpuInstrument({
             </div>
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="story-pane">
-        {mode === 'guided' ? (
-          <GuidedStoryCard
-            stepIndex={stepIndex}
-            totalSteps={stepConfigs.length}
-            stepTitle={activeStep.title}
-            narrative={activeStep.narrative}
-            actionPrompt={activeStep.actionPrompt}
-            actionDone={activeStep.actionDone}
-            liveFeedback={activeStep.liveFeedback}
-            stepControl={activeStep.control}
-            onSelectStep={setStepIndex}
-            onPrev={() => setStepIndex((i) => Math.max(0, i - 1))}
-            onNext={() => {
-              if (stepIndex < stepConfigs.length - 1) {
-                setStepIndex((i) => i + 1);
-              } else {
-                onCompleteGuided();
-                setMode('sandbox');
-              }
-            }}
-            finalCtaLabel="完成導覽，進入自由實驗室"
-          />
-        ) : (
-          <GuidedReadingPane
-            instrument={instrument}
-            completedExperimentIds={completedIds}
-            calibrationPanel={
-              <details className="calibration-details">
-                <summary>多卡調參速查：AllReduce 次數核算與 vLLM -tp / -pp 指令</summary>
-                <div className="calibration-body">
-                  <ColabRecipeBox instrument="multi-gpu-tp-pp" />
-                </div>
-              </details>
+      {mode === 'guided' ? (
+        <GuidedStoryCard
+          stepIndex={stepIndex}
+          totalSteps={stepConfigs.length}
+          stepTitle={activeStep.title}
+          narrative={activeStep.narrative}
+          actionPrompt={activeStep.actionPrompt}
+          actionDone={activeStep.actionDone}
+          liveFeedback={activeStep.liveFeedback}
+          stepControl={activeStep.control}
+          onSelectStep={setStepIndex}
+          onPrev={() => setStepIndex((i) => Math.max(0, i - 1))}
+          onNext={() => {
+            if (stepIndex < stepConfigs.length - 1) {
+              setStepIndex((i) => i + 1);
+            } else {
+              onCompleteGuided();
+              setMode('sandbox');
             }
-          />
-        )}
-      </div>
-    </div>
+          }}
+          finalCtaLabel="完成導覽，進入自由實驗室"
+        />
+      ) : (
+        <GuidedReadingPane
+          instrument={instrument}
+          completedExperimentIds={completedIds}
+          calibrationPanel={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <ColabRecipeBox instrument="multi-gpu-tp-pp" />
+            </div>
+          }
+        />
+      )}
+    </>
   );
 }

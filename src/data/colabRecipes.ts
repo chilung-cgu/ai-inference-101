@@ -157,7 +157,7 @@ vllm bench serve --backend vllm --model Qwen/Qwen2.5-7B-Instruct \\
   --dataset-name random --random-input-len 512 --random-output-len 128 \\
   --max-concurrency 16 --num-prompts 64`,
         mapToInputsHint:
-          '切到上方「vLLM 真模型點 (tok/s)」模式，把 Output token throughput (tok/s) 與對應 concurrency 填入即可畫出 7B/8B 紫色實測菱形！',
+          '切到上方「真模型實測點 (tok/s)」模式，把 Output token throughput (tok/s) 與對應 concurrency 填入即可畫出 7B/8B 紫色實測菱形！',
       },
     ],
   },

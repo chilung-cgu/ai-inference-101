@@ -1486,75 +1486,8 @@ body {
 }
 
 /* ==========================================================================
-   Phase 2 Instruments (03 - 08) Shared Stage & Visualizers
+   Phase 2 Instruments (03 - 08) Visualizers
    ========================================================================== */
-
-.instrument-stage-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  padding: 16px;
-  box-shadow: var(--shadow-card);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.stage-card-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.stage-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink-primary);
-}
-
-.stage-title-row h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 700;
-}
-
-.stage-chip {
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--bg-surface-muted);
-  border: 1px solid var(--border-subtle);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.status-badge--ok {
-  background: var(--accent-ok-soft);
-  color: var(--accent-ok);
-}
-
-.status-badge--warn {
-  background: var(--accent-memory-soft);
-  color: var(--accent-memory);
-}
-
-.status-badge--danger {
-  background: var(--accent-alert-soft);
-  color: var(--accent-alert);
-}
 
 .text-ok {
   color: var(--accent-ok);
@@ -1568,24 +1501,6 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.calibration-details {
-  border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-  background: var(--bg-surface);
-  padding: 10px 12px;
-}
-
-.calibration-details summary {
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.calibration-body {
-  margin-top: 10px;
 }
 
 .vram-gauge-wrap,

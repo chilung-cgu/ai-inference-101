@@ -177,11 +177,15 @@ export function simulateMetricsTelemetry(
       ttftMs = 210 + ramp * 1150 * pressure + wave * 90;
       tpotMs = 24 + (kvPct > 92 ? (kvPct - 90) * 8.5 * load : ramp * 14);
     } else if (input.scenario === 'prefill-spike') {
-      const unchunkedMultiplier = input.chunkedPrefillEnabled ? 0.22 : 1.0;
+      const unchunkedTpotMultiplier = input.chunkedPrefillEnabled ? 0.17 : 1.0;
       kvPct = Math.min(78, 42 + load * 22 + burstScale * 12 + wave * 15);
-      waiting = Math.round(load * 1.8 + burstScale * 9 * unchunkedMultiplier);
-      ttftMs = 165 + load * 70 + burstScale * (1100 * unchunkedMultiplier + 180) + wave * 30;
-      tpotMs = 20 + load * 5 + burstScale * 68 * unchunkedMultiplier;
+      waiting = Math.round(load * 1.8 + burstScale * (input.chunkedPrefillEnabled ? 3 : 9));
+      ttftMs =
+        165 +
+        load * 70 +
+        burstScale * (input.chunkedPrefillEnabled ? 720 : 1280) +
+        wave * 30;
+      tpotMs = 20 + load * 5 + burstScale * 70 * unchunkedTpotMultiplier;
     } else {
       // backend-throttle
       kvPct = Math.min(48, 22 + load * 14 + wave * 12);

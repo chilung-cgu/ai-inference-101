@@ -324,6 +324,19 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
     expect(stat.bubbleWastePct).toBeGreaterThan(cont.bubbleWastePct);
     expect(cont.p99ItlMs).toBeGreaterThan(150);
     expect(chunked.p99ItlMs).toBeLessThan(cont.p99ItlMs * 0.4);
+
+    // Speculative decoding gives realistic ~1.4x-2.0x throughput boost without double-counting
+    const spec = simulateBatchingScheduler({
+      mode: 'chunked-prefill',
+      maxBatchSize: 4,
+      longPrefillTokens: 4096,
+      prefillChunkSize: 512,
+      shortDecodeSteps: 8,
+      longDecodeSteps: 22,
+      speculativeEnabled: true,
+    });
+    expect(spec.throughputTokPerSec).toBeGreaterThan(chunked.throughputTokPerSec * 1.4);
+    expect(spec.throughputTokPerSec).toBeLessThan(chunked.throughputTokPerSec * 2.1);
   });
 
   it('06 queueingGoodput exhibits SLO Goodput collapse and Coordinated Omission gap under high load', () => {
@@ -377,7 +390,8 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
       kvHeadroomPct: 38,
       chunkedPrefillEnabled: true,
     });
-    expect(prefillMitigated.peakTpotMs).toBeLessThan(prefillRes.peakTpotMs * 0.6);
+    expect(prefillMitigated.peakTpotMs).toBeLessThan(45);
+    expect(prefillMitigated.peakTtftMs).toBeGreaterThan(650);
   });
 
   it('08 multiGpu exposes PCIe AllReduce penalty vs NVLink TP, PP tradeoff, and DP for single-GPU fits', () => {
@@ -417,5 +431,20 @@ describe('Phase 2 Physics Models (03 - 08)', () => {
     });
     expect(dp8b.fitsInVram).toBe(true);
     expect(dp8b.commOverheadMsPerToken).toBe(0);
+
+    // PP pipelining sustains high multi-request cluster throughput while single-request TPOT stays slower than NVLink TP
+    const ppPcie = simulateMultiGpu({
+      gpuId: 'a100',
+      modelId: 'llama3-70b',
+      precision: 'bf16',
+      numGpus: 4,
+      strategy: 'pp',
+      interconnect: 'pcie4',
+      concurrency: 16,
+      avgSeqLen: 2048,
+    });
+    expect(ppPcie.fitsInVram).toBe(true);
+    expect(ppPcie.clusterThroughputTokPerSec).toBeGreaterThan(ppPcie.perRequestTokPerSec * 8);
+    expect(tpNvlink.effectiveTpotMs).toBeLessThan(ppPcie.effectiveTpotMs);
   });
 });

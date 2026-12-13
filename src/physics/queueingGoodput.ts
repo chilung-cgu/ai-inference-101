@@ -79,10 +79,8 @@ function evalPoint(
   const totalResidencySec = (queueWaitMs + meanServiceTimeMs) / 1000;
   const littlesLawConcurrency = safeLambda * totalResidencySec;
 
-  const ttftMargin = (ttftSloMs - ttftTrueP95Ms) / Math.max(80, ttftSloMs * 0.32);
-  const tpotMargin = (tpotSloMs - tpotP95Ms) / Math.max(5, tpotSloMs * 0.25);
-  const ttftPass = 1 / (1 + Math.exp(-ttftMargin * 2.2));
-  const tpotPass = 1 / (1 + Math.exp(-tpotMargin * 2.5));
+  const ttftPass = 1 / (1 + Math.exp((ttftTrueP95Ms / Math.max(50, ttftSloMs) - 1.35) * 6.5));
+  const tpotPass = 1 / (1 + Math.exp((tpotP95Ms / Math.max(5, tpotSloMs) - 1.35) * 6.5));
   const sloPassRatePct = Math.min(100, Math.max(0, ttftPass * tpotPass * 100));
 
   const rawThroughputRps = Math.min(safeLambda, safeMu);

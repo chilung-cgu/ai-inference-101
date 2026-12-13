@@ -39,7 +39,7 @@ const DEFAULT_CAL: StoredPdCal = {
   ttftMs: 6.96,
   tpotMs: 2.59,
   outputTokens: 32,
-  label: 'Stage 5 T4 (SmolLM2-135M C=1)',
+  label: 'llama.cpp · T4 · SmolLM2-135M · C=1',
 };
 
 function loadStoredCal(): StoredPdCal {
@@ -824,12 +824,12 @@ export function PrefillDecodeInstrument({
                       ttftMs: 6.96,
                       tpotMs: 2.59,
                       outputTokens: 32,
-                      label: 'Stage 5 T4 (SmolLM2-135M C=1)',
+                      label: 'llama.cpp · T4 · SmolLM2-135M · C=1',
                     });
                   }}
                 >
                   <Sparkles size={13} />
-                  <span>載入 Stage 5 T4 實測</span>
+                  <span>載入範例：llama.cpp · T4 · C=1</span>
                 </button>
                 <button
                   type="button"
